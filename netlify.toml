@@ -10,6 +10,11 @@
   status = 200
 
 [[redirects]]
+  from = "/admin/"
+  to = "/admin.html"
+  status = 200
+
+[[redirects]]
   from = "/politica-de-confidentialitate"
   to = "/politica-de-confidentialitate.html"
   status = 200
@@ -40,11 +45,19 @@
 
 [[edge_functions]]
   function = "protect-admin"
+  path = "/admin/"
+
+[[edge_functions]]
+  function = "protect-admin"
   path = "/admin.html"
 
 [[edge_functions]]
   function = "protect-admin"
   path = "/assets/js/admin.js"
+
+[[edge_functions]]
+  function = "protect-admin"
+  path = "/assets/js/admin/*"
 
 
 [[edge_functions]]

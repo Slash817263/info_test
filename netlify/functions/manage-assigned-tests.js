@@ -1,4 +1,11 @@
 const utils = require('./_utils');
+const {
+    fetchAssignedProgress,
+    fetchStudentPracticeProgress,
+    deleteAssignedProgress,
+    buildStudentQuestionStatus,
+    parseJsonSafe
+} = require('./_studentHistory');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -46,41 +53,33 @@ exports.handler = async function(event, context) {
                 }
             }
             
+            const statusFilter = params.status ? String(params.status).trim().toLowerCase() : '';
             let url = `${supabaseUrl}/rest/v1/assigned_tests?order=created_at.desc`;
             if (username && !isAdmin) {
                 url += `&student_username=ilike.${encodeURIComponent(username)}&status=eq.pending`;
-            } else if (username && isAdmin) {
-                url += `&student_username=ilike.${encodeURIComponent(username)}`;
+            } else {
+                if (username && isAdmin) {
+                    url += `&student_username=ilike.${encodeURIComponent(username)}`;
+                }
+                if (statusFilter === 'pending' || statusFilter === 'completed') {
+                    url += `&status=eq.${statusFilter}`;
+                }
             }
 
-            const response = await fetch(url, {
-                headers: {
-                    'apikey': supabaseKey,
-                    'Authorization': `Bearer ${supabaseKey}`
-                }
-            });
-
-            if (!response.ok) throw new Error(await response.text());
-            const data = await response.json();
+            const data = await utils.fetchAllSupabaseRows(url, supabaseKey);
 
             let progData = [];
             try {
-                let progUrl = `${supabaseUrl}/rest/v1/results?test_type=like.progress_*&select=test_type,answers_json,score,time_taken_ms,created_at`;
-                if (username) {
-                    progUrl = `${supabaseUrl}/rest/v1/results?student_username=ilike.${encodeURIComponent(username)}&test_type=like.progress_*&select=test_type,answers_json,score,time_taken_ms,created_at`;
-                }
-                const progRes = await fetch(progUrl, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                if (progRes.ok) {
-                    progData = await progRes.json();
-                }
+                progData = await fetchAssignedProgress(supabaseUrl, supabaseKey, { studentUsername: username || null });
             } catch(e) {
                 console.error('Error fetching progress in manage-assigned-tests:', e);
             }
 
             const enrichedData = data.map(at => {
-                const prog = progData.find(p => p.test_type === `progress_${at.id}`);
+                const prog = progData.find(p =>
+                    String(p.assigned_test_id) === String(at.id) &&
+                    (!p.student_username || !at.student_username || p.student_username.toLowerCase() === at.student_username.toLowerCase())
+                );
                 let answered = 0;
                 if (prog && prog.answers_json && Array.isArray(prog.answers_json)) {
                     answered = prog.answers_json.filter(a => a !== null && a !== undefined).length;
@@ -89,9 +88,10 @@ exports.handler = async function(event, context) {
                     ...at,
                     answered_count: answered,
                     current_answers: (prog && prog.answers_json) ? prog.answers_json : null,
-                    progress_last_index: (prog && prog.score !== undefined) ? prog.score : null,
+                    progress_last_index: (prog && prog.current_index !== undefined) ? prog.current_index : null,
                     progress_time_ms: prog ? prog.time_taken_ms : null,
-                    progress_updated_at: prog ? prog.created_at : null
+                    progress_updated_at: prog ? prog.updated_at : null,
+                    progress_questions_order: (prog && Array.isArray(prog.questions_order) && prog.questions_order.length > 0) ? prog.questions_order : null
                 };
             });
 
@@ -101,7 +101,7 @@ exports.handler = async function(event, context) {
             if (!isAdmin) return { statusCode: 401, headers, body: JSON.stringify({ error: 'Unauthorized' }) };
             
             const body = JSON.parse(event.body || '{}');
-            const { action, student_username, exam_type, target_length, deadline } = body;
+            let { action, student_username, exam_type, target_length, deadline } = body;
 
             if (action === 'update_deadline' || body.action === 'update_deadline') {
                 const testId = body.id || body.test_id;
@@ -142,8 +142,8 @@ exports.handler = async function(event, context) {
                     finalDeadline = d.toISOString();
                 }
 
-                // 1. Fetch all active questions
-                let allQuestions = await utils.fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=*`, supabaseKey);
+                // 1. Fetch all active questions (lightweight select, eliminates over-fetching text/code/options)
+                let allQuestions = await utils.fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,exam_type,category,subcategory,difficulty`, supabaseKey);
                 if (!allQuestions || allQuestions.length === 0) {
                     return { statusCode: 500, headers, body: JSON.stringify({ error: 'Nu s-au putut încărca întrebările din baza de date.' }) };
                 }
@@ -157,11 +157,14 @@ exports.handler = async function(event, context) {
                     }
                 }
 
-                // 2. Fetch student past results (completed tests & category_coverage)
+                // 2. Fetch student past results & normalized practice progress
                 const encodedUser = encodeURIComponent(targetStudent);
-                const resultsRes = await fetch(`${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&order=created_at.asc`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
+                const [resultsRes, practiceProgress] = await Promise.all([
+                    fetch(`${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=test_type,details_json,answers_json,created_at&order=created_at.asc`, {
+                        headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                    }),
+                    fetchStudentPracticeProgress(supabaseUrl, supabaseKey, targetStudent)
+                ]);
                 const pastResults = resultsRes.ok ? await resultsRes.json() : [];
 
                 // 3. Fetch pending assigned tests so we don't pick questions already assigned in active tests
@@ -184,52 +187,16 @@ exports.handler = async function(event, context) {
                     }
                 } catch(e) {}
 
-                // 4. Build student mastery map and wrong set
-                const masteredSet = new Set();
-                const wrongSet = new Set();
+                // 4. Build student mastery map and wrong set via shared _studentHistory helper
+                const { masteredSet, wrongSet } = buildStudentQuestionStatus(pastResults, practiceProgress.row);
+                const countedInTestDetails = new Set();
+                const questionById = new Map(allQuestions.map(q => [Number(q.id), q]));
                 const subcatStats = {}; // subcategory -> { seen: 0, correct: 0 }
 
                 for (const res of pastResults) {
-                    if (res.test_type && res.test_type.startsWith('progress_')) continue;
+                    if (res.test_type && (res.test_type.startsWith('progress_') || res.test_type === 'category_coverage' || res.test_type === 'lead_diagnostic')) continue;
 
-                    if (res.test_type === 'category_coverage') {
-                        const masteredList = Array.isArray(res.details_json) ? res.details_json : [];
-                        masteredList.forEach(id => {
-                            const qId = Number(id);
-                            if (!isNaN(qId)) {
-                                masteredSet.add(qId);
-                                wrongSet.delete(qId);
-                            }
-                        });
-
-                        let pWrongs = res.answers_json;
-                        if (typeof pWrongs === 'string') {
-                            try { pWrongs = JSON.parse(pWrongs); } catch (e) { pWrongs = []; }
-                        }
-                        if (Array.isArray(pWrongs)) {
-                            pWrongs.forEach(item => {
-                                if (item && (item.id !== undefined || item.question_id !== undefined)) {
-                                    const qId = Number(item.id !== undefined ? item.id : item.question_id);
-                                    if (!isNaN(qId) && !masteredSet.has(qId)) {
-                                        wrongSet.add(qId);
-                                    }
-                                }
-                            });
-                        } else if (pWrongs && typeof pWrongs === 'object') {
-                            Object.keys(pWrongs).forEach(key => {
-                                const qId = Number(key);
-                                if (!isNaN(qId) && !masteredSet.has(qId)) {
-                                    wrongSet.add(qId);
-                                }
-                            });
-                        }
-                        continue;
-                    }
-
-                    let details = res.details_json;
-                    if (typeof details === 'string') {
-                        try { details = JSON.parse(details); } catch(e) { details = []; }
-                    }
+                    const details = parseJsonSafe(res.details_json, []);
                     if (Array.isArray(details)) {
                         for (const d of details) {
                             if (!d) continue;
@@ -237,29 +204,21 @@ exports.handler = async function(event, context) {
                             if (isNaN(qId)) continue;
                             const isCor = !!(d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.correctAnswer !== undefined && d.studentAnswer === d.correctAnswer));
 
-                            // Subcategory stats tracking
                             const sub = (d.subcategory || '').trim();
                             if (sub) {
                                 if (!subcatStats[sub]) subcatStats[sub] = { seen: 0, correct: 0 };
                                 subcatStats[sub].seen++;
                                 if (isCor) subcatStats[sub].correct++;
-                            }
-
-                            if (isCor) {
-                                masteredSet.add(qId);
-                                wrongSet.delete(qId);
-                            } else {
-                                if (!masteredSet.has(qId)) {
-                                    wrongSet.add(qId);
-                                }
+                                countedInTestDetails.add(qId);
                             }
                         }
                     }
                 }
 
-                // Also update subcatStats with category_coverage data
+                // Also update subcatStats with practice-only questions (skipping questions already counted from tests)
                 masteredSet.forEach(id => {
-                    const q = allQuestions.find(x => Number(x.id) === id);
+                    if (countedInTestDetails.has(id)) return;
+                    const q = questionById.get(id);
                     if (q && q.subcategory) {
                         const sub = q.subcategory.trim();
                         if (!subcatStats[sub]) subcatStats[sub] = { seen: 0, correct: 0 };
@@ -268,7 +227,8 @@ exports.handler = async function(event, context) {
                     }
                 });
                 wrongSet.forEach(id => {
-                    const q = allQuestions.find(x => Number(x.id) === id);
+                    if (countedInTestDetails.has(id)) return;
+                    const q = questionById.get(id);
                     if (q && q.subcategory) {
                         const sub = q.subcategory.trim();
                         if (!subcatStats[sub]) subcatStats[sub] = { seen: 0, correct: 0 };
@@ -545,7 +505,7 @@ exports.handler = async function(event, context) {
 
             const { fetchAllSupabaseRows } = require('./_utils');
             // 1. Fetch all questions for requested category with pagination
-            let allQuestions = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,exam_type,category,subcategory`, supabaseKey);
+            let allQuestions = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,exam_type,category,subcategory,difficulty`, supabaseKey);
 
             let categoryQuestions = allQuestions;
             if (exam_type !== 'Toate') {
@@ -584,67 +544,16 @@ exports.handler = async function(event, context) {
                 };
             }
 
-            // 2. Fetch student's past completed results to evaluate priorities
+            // 2. Fetch student's past completed results & practice progress to evaluate priorities
             const encodedUser = encodeURIComponent(student_username);
-            const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&order=created_at.asc`;
-            const resultsResponse = await fetch(resUrl, { headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` } });
+            const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=test_type,details_json,answers_json,created_at&order=created_at.asc`;
+            const [resultsResponse, practiceProgress] = await Promise.all([
+                fetch(resUrl, { headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` } }),
+                fetchStudentPracticeProgress(supabaseUrl, supabaseKey, student_username)
+            ]);
             
-            const lastQuestionStatus = {}; // question_id -> boolean (true if correct, false if wrong)
-            if (resultsResponse.ok) {
-                const pastResults = await resultsResponse.json();
-                for (const res of pastResults) {
-                    if (res.test_type && res.test_type.startsWith('progress_')) continue; // exclude partials
-                    
-                    if (res.test_type === 'category_coverage') {
-                        const masteredList = Array.isArray(res.details_json) ? res.details_json : [];
-                        masteredList.forEach(id => {
-                            const qId = Number(id);
-                            if (!isNaN(qId)) lastQuestionStatus[qId] = true;
-                        });
-
-                        let pWrongs = res.answers_json;
-                        if (typeof pWrongs === 'string') {
-                            try { pWrongs = JSON.parse(pWrongs); } catch (e) { pWrongs = []; }
-                        }
-                        if (Array.isArray(pWrongs)) {
-                            pWrongs.forEach(item => {
-                                if (item && (item.id !== undefined || item.question_id !== undefined)) {
-                                    const qId = Number(item.id !== undefined ? item.id : item.question_id);
-                                    if (!isNaN(qId) && lastQuestionStatus[qId] !== true) {
-                                        lastQuestionStatus[qId] = false;
-                                    }
-                                }
-                            });
-                        } else if (pWrongs && typeof pWrongs === 'object') {
-                            Object.keys(pWrongs).forEach(key => {
-                                const qId = Number(key);
-                                if (!isNaN(qId) && lastQuestionStatus[qId] !== true) {
-                                    lastQuestionStatus[qId] = false;
-                                }
-                            });
-                        }
-                        continue;
-                    }
-
-                    let details = res.details_json;
-                    if (typeof details === 'string') {
-                        try { details = JSON.parse(details); } catch(e) { details = []; }
-                    }
-                    if (Array.isArray(details)) {
-                        for (const d of details) {
-                            if (!d) continue;
-                            const qId = Number(d.id !== undefined ? d.id : d.number);
-                            if (isNaN(qId)) continue;
-                            const isCor = !!(d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.correctAnswer !== undefined && d.studentAnswer === d.correctAnswer));
-                            if (isCor) {
-                                lastQuestionStatus[qId] = true;
-                            } else if (lastQuestionStatus[qId] !== true) {
-                                lastQuestionStatus[qId] = false;
-                            }
-                        }
-                    }
-                }
-            }
+            const pastResults = resultsResponse.ok ? await resultsResponse.json() : [];
+            const { lastQuestionStatus } = buildStudentQuestionStatus(pastResults, practiceProgress.row);
 
             // Also fetch pending assigned tests so questions already assigned to the student are marked 'assigned' and not treated as 'unseen'
             try {
@@ -736,6 +645,8 @@ exports.handler = async function(event, context) {
             }
 
             shuffle(selected);
+            const diffWeight = { 'easy': 1, 'medium': 2, 'hard': 3 };
+            selected.sort((a, b) => (diffWeight[a.difficulty || 'medium'] || 2) - (diffWeight[b.difficulty || 'medium'] || 2));
             const selectedIds = selected.map(q => q.id);
 
             if (body.draft) {
@@ -802,34 +713,22 @@ exports.handler = async function(event, context) {
                     currentIds = testRow.questions_ids || [];
                 }
 
-                // Fetch questions for category
-                const qResponse = await fetch(`${supabaseUrl}/rest/v1/questions?select=id,exam_type`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                if (!qResponse.ok) {
-                    const text = await qResponse.text().catch(()=>'');
-                    throw new Error(`HTTP ${qResponse.status} pe qResponse: ${text}`);
-                }
-                let allQuestions = await qResponse.json();
+                // Fetch all questions for category with pagination (avoids 1,000-row Supabase cap)
+                let allQuestions = await utils.fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,exam_type`, supabaseKey);
                 let categoryQuestions = allQuestions;
                 if (targetExamType !== 'Toate') {
                     categoryQuestions = allQuestions.filter(q => (q.exam_type || 'Diverse').includes(targetExamType));
                 }
 
-                // Fetch history
+                // Fetch full student history (test results + normalized/legacy practice coverage)
                 const encodedUser = encodeURIComponent(targetUsername);
-                const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&order=created_at.asc`;
-                const resultsResponse = await fetch(resUrl, { headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` } });
-                const lastStatus = {};
-                if (resultsResponse.ok) {
-                    const pastResults = await resultsResponse.json();
-                    for (const res of pastResults) {
-                        if (res.test_type && res.test_type.startsWith('progress_')) continue;
-                        for (const d of (res.details_json || [])) {
-                            if (d && d.id !== undefined) lastStatus[d.id] = !!d.isCorrect;
-                        }
-                    }
-                }
+                const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=test_type,details_json,answers_json,created_at&order=created_at.asc`;
+                const [resultsResponse, practiceProgress] = await Promise.all([
+                    fetch(resUrl, { headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` } }),
+                    fetchStudentPracticeProgress(supabaseUrl, supabaseKey, targetUsername)
+                ]);
+                const pastResults = resultsResponse.ok ? await resultsResponse.json() : [];
+                const { lastQuestionStatus: lastStatus } = buildStudentQuestionStatus(pastResults, practiceProgress.row);
 
                 const currentSet = new Set(currentIds.map(String));
                 const candidates = categoryQuestions.filter(q => !currentSet.has(String(q.id)));
@@ -926,11 +825,8 @@ exports.handler = async function(event, context) {
                     newDeadlineIso = target.toISOString();
                 }
 
-                // 3. Clean up progress row for this test
-                await fetch(`${supabaseUrl}/rest/v1/results?test_type=eq.progress_${id}`, {
-                    method: 'DELETE',
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                }).catch(e => console.error('Warning: Failed to delete progress row', e));
+                // 3. Clean up progress row for this test (both normalized & legacy)
+                await deleteAssignedProgress(supabaseUrl, supabaseKey, { assignedTestId: id });
 
                 // 4. Clean up any completion result from results table
                 await fetch(`${supabaseUrl}/rest/v1/results?details_json=cs.%5B%7B%22assigned_test_id%22:%22${id}%22%7D%5D`, {
@@ -962,11 +858,8 @@ exports.handler = async function(event, context) {
 
             } else {
                 // DEFINITIVE DELETE: șterge definitiv testul și toate răspunsurile / progresul din baza de date
-                // 1. Clean up progress row
-                await fetch(`${supabaseUrl}/rest/v1/results?test_type=eq.progress_${id}`, {
-                    method: 'DELETE',
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                }).catch(e => console.error('Warning: Failed to delete progress row', e));
+                // 1. Clean up progress row (both normalized & legacy)
+                await deleteAssignedProgress(supabaseUrl, supabaseKey, { assignedTestId: id });
 
                 // 2. Clean up any completion result in results table
                 await fetch(`${supabaseUrl}/rest/v1/results?details_json=cs.%5B%7B%22assigned_test_id%22:%22${id}%22%7D%5D`, {

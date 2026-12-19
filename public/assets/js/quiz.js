@@ -10,17 +10,15 @@ import { renderMath } from './math.js';
 /* ========================================================================
    QUIZ RENDERING
    ======================================================================== */
-export function renderQuestion() {
-    // Record time spent on previous question
+function recordCurrentQuestionTime() {
     if (state.questionEnteredAt !== null) {
         const timeSpent = Date.now() - state.questionEnteredAt;
-        // Add to existing or set
-        if (state.questionTimings[state.currentQuestion] === undefined) {
-            state.questionTimings[state.currentQuestion] = timeSpent;
-        } else {
-            state.questionTimings[state.currentQuestion] += timeSpent;
-        }
+        state.questionTimings[state.currentQuestion] = (state.questionTimings[state.currentQuestion] || 0) + timeSpent;
+        state.questionEnteredAt = null;
     }
+}
+
+export function renderQuestion() {
     state.questionEnteredAt = Date.now();
 
     const idx = state.currentQuestion;
@@ -69,8 +67,10 @@ export function renderQuestion() {
         els.badgeType.textContent = q.type === 'code' ? 'Completare Cod' : 'Grilă';
     }
 
+    const R = window.AcaDeRenderer;
+
     // Question text
-    els.questionText.textContent = cleanSymbols(q.text);
+    els.questionText.innerHTML = R ? R.renderRichTextHtml(q.text) : escapeHtml(cleanSymbols(q.text));
 
     // Images (centered with click to zoom)
     const qImages = parseImageUrls(q.image_url);
@@ -79,7 +79,7 @@ export function renderQuestion() {
         if (qImages.length > 0) {
             imgContainer.style.display = 'flex';
             imgContainer.innerHTML = qImages.map((url, i) => `
-                <img src="${url}" class="question-img-item" alt="Imagine întrebare ${i + 1}" onclick="openLightbox('${url}')">
+                <img src="${escapeHtml(url)}" class="question-img-item" alt="Imagine întrebare ${i + 1}" onclick="openLightbox(this.src)">
             `).join('');
         } else {
             imgContainer.style.display = 'none';
@@ -90,23 +90,18 @@ export function renderQuestion() {
     // Code block with dynamic Syntax Highlighting (C++ vs Pseudocod)
     if (q.code) {
         els.codeWrapper.style.display = 'block';
-        const isPseudocode = q.subcategory === 'Pseudocod' || (q.code && (q.code.includes('←') || q.code.includes('citește') || q.code.includes('scrie') || q.code.includes('<-')));
+        const isPseudocode = R ? R.isPseudocode(q.code, q.subcategory) : (q.subcategory === 'Pseudocod' || (q.code && (q.code.includes('←') || q.code.includes('citește') || q.code.includes('scrie') || q.code.includes('<-'))));
         const codeLabel = els.codeWrapper.querySelector('.code-label');
         if (codeLabel) {
             codeLabel.textContent = isPseudocode ? 'Pseudocod' : 'C++';
         }
-        const cleanCode = cleanSymbols(q.code);
-        const codeHtml = escapeHtml(cleanCode).replace(
-            /_{4,}/g,
-            '<span class="code-blank">________</span>'
-        );
-        const langClass = isPseudocode ? 'language-none' : 'language-cpp';
-        els.codeContent.innerHTML = `<pre class="${langClass}" style="background:transparent; margin:0; padding:0;"><code class="${langClass}">${codeHtml}</code></pre>`;
-        if (!isPseudocode && window.Prism) {
-            setTimeout(() => {
-                const codeEl = els.codeContent.querySelector('code');
-                if (codeEl && window.Prism) window.Prism.highlightElement(codeEl);
-            }, 0);
+        if (R) {
+            els.codeContent.innerHTML = R.renderCodeBlockHtml(q.code, { subcategory: q.subcategory, highlightBlanks: true });
+        } else {
+            const cleanCode = cleanSymbols(q.code);
+            const codeHtml = escapeHtml(cleanCode).replace(/_{4,}/g, '<span class="code-blank">________</span>');
+            const langClass = isPseudocode ? 'language-none' : 'language-cpp';
+            els.codeContent.innerHTML = `<pre class="${langClass}" style="background:transparent; margin:0; padding:0;"><code class="${langClass}">${codeHtml}</code></pre>`;
         }
 
         // Reset scroll position and collapse on new question
@@ -138,18 +133,18 @@ export function renderQuestion() {
         const opt = q.options[originalIndex];
         if (opt === undefined) return;
         const selectedClass = state.answers[idx] === originalIndex ? 'selected' : '';
-        const isCodeOption = (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';')))) ? ' code-option' : '';
+        const isCodeOpt = R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';'))));
+        const isCodeOption = isCodeOpt ? ' code-option' : '';
+        const optInnerHtml = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
         const letter = letters[displayIndex] || String.fromCharCode(65 + displayIndex);
         optionsHtml += `
                 <div class="option-card ${selectedClass}" data-index="${originalIndex}" role="button" tabindex="0" aria-label="Opțiunea ${letter}">
                     <div class="option-letter">${letter}</div>
-                    <div class="option-text${isCodeOption}">${escapeHtml(opt)}</div>
+                    <div class="option-text${isCodeOption}">${optInnerHtml}</div>
                     <kbd class="option-kbd-hint">${letter}</kbd>
                 </div>`;
     });
     els.optionsContainer.innerHTML = optionsHtml;
-    renderMath(els.questionText);
-    renderMath(els.optionsContainer);
 
     // Hint handling in progress: Allowed ONLY for 'tema' (assigned test) OR 'intermediar' test. NEVER for 'initial'.
     const isInitialTest = (state.testType === 'initial' || state.examType === 'Initial');
@@ -164,11 +159,20 @@ export function renderQuestion() {
     if (isAllowedInProgress && q.hint && q.hint.trim() !== '') {
         if (btnHint) btnHint.style.display = 'inline-flex';
         if (hintContent) {
-            hintContent.textContent = q.hint.trim();
-            renderMath(hintContent);
+            hintContent.innerHTML = R ? R.renderRichTextHtml(q.hint.trim()) : escapeHtml(q.hint.trim());
         }
     } else {
         if (btnHint) btnHint.style.display = 'none';
+    }
+
+    if (R) {
+        if (els.questionContent) R.enhanceContainer(els.questionContent);
+        if (els.optionsContainer) R.enhanceContainer(els.optionsContainer);
+        if (hintContent) R.enhanceContainer(hintContent);
+    } else {
+        renderMath(els.questionText);
+        renderMath(els.optionsContainer);
+        if (hintContent) renderMath(hintContent);
     }
 
     // Navigation buttons
@@ -187,8 +191,19 @@ export function renderQuestion() {
         $('#btn-next-icon').style.display = '';
     }
 
-    // Enable/disable next based on answer
-    els.btnNext.disabled = state.answers[idx] === null;
+    // Free exam navigation: students can skip forward/backward and return to unanswered questions later
+    els.btnNext.disabled = false;
+
+    // Update flag button state & question navigator palette
+    const flaggedSet = new Set(Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : []);
+    const btnFlag = document.getElementById('btn-flag-question');
+    const flagText = document.getElementById('flag-question-text');
+    if (btnFlag) {
+        const isFlagged = flaggedSet.has(idx);
+        btnFlag.classList.toggle('active', isFlagged);
+        if (flagText) flagText.textContent = isFlagged ? 'Marcată' : 'Marchează';
+    }
+    renderQuizPalette();
 
     // Animate
     els.questionHeader.classList.remove('question-animate');
@@ -279,6 +294,7 @@ export function saveStateToStorage() {
         localStorage.setItem('quiz_exam_type', state.examType || 'Initial');
         localStorage.setItem('quiz_blur_count', state.blurCount);
         localStorage.setItem('quiz_question_timings', JSON.stringify(state.questionTimings));
+        localStorage.setItem('quiz_flagged_questions', JSON.stringify(Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : []));
         localStorage.setItem('quiz_assigned_test_id', state.assignedTestId || '');
         if (Array.isArray(questions)) {
             const displayOrders = questions.map(q => q.displayOrder || null);
@@ -291,7 +307,7 @@ export function saveStateToStorage() {
 
 export function clearStateFromStorage() {
     try {
-        ['quiz_current_question', 'quiz_answers', 'quiz_start_time', 'quiz_student_username',
+        ['quiz_current_question', 'quiz_answers', 'quiz_flagged_questions', 'quiz_start_time', 'quiz_student_username',
             'quiz_student_id', 'quiz_test_type', 'quiz_exam_type', 'quiz_blur_count', 'quiz_question_timings',
             'quiz_questions_ids', 'quiz_assigned_test_id', 'quiz_display_orders',
             'quiz_lead_first_name', 'quiz_lead_last_name', 'quiz_lead_phone', 'quiz_is_public_initial'].forEach(k => localStorage.removeItem(k));
@@ -350,6 +366,27 @@ export function autoSubmitQuiz() {
     finishQuiz(true);
 }
 
+export function handleWelcomeDemoAnswer(btn, idx) {
+    const container = document.getElementById('welcome-mini-demo');
+    const feedback = document.getElementById('welcome-demo-feedback');
+    if (!container || !feedback) return;
+    const buttons = container.querySelectorAll('.mini-demo-opt');
+    buttons.forEach((b, i) => {
+        b.classList.remove('is-correct', 'is-wrong');
+        if (i === 1) b.classList.add('is-correct');
+        else if (i === idx) b.classList.add('is-wrong');
+    });
+    const isCorrect = idx === 1;
+    feedback.style.display = 'block';
+    feedback.style.background = isCorrect ? 'rgba(52, 211, 153, 0.12)' : 'rgba(248, 113, 113, 0.12)';
+    feedback.style.border = isCorrect ? '1px solid rgba(52, 211, 153, 0.4)' : '1px solid rgba(248, 113, 113, 0.4)';
+    feedback.style.color = isCorrect ? '#a7f3d0' : '#fecaca';
+    feedback.innerHTML = isCorrect
+        ? '✅ <strong>Corect!</strong> Împărțirea întreagă <code>5 / 2</code> dă <code>2</code>, iar restul <code>5 % 2</code> dă <code>1</code>. Încearcă Testul Inițial Gratuit de 30 de grile pentru diagnosticul tău complet!'
+        : '❌ <strong>Varianta corectă este B (2 1)</strong>: în C++, <code>5 / 2</code> pe <code>int</code> trunchiază partea zecimală la <code>2</code>, iar <code>5 % 2</code> returnează restul <code>1</code>.';
+}
+window.handleWelcomeDemoAnswer = handleWelcomeDemoAnswer;
+
 export async function executePublicInitialTest() {
     if (state.leadGdpr !== true) {
         showToast('Trebuie să accepți Politica de Confidențialitate pentru a susține testul.', true);
@@ -402,6 +439,11 @@ export async function executePublicInitialTest() {
 }
 
 export function startPublicInitialTest() {
+    if (localStorage.getItem('active_student_token')) {
+        if (!confirm('Ești deja conectat ca elev. Vrei să ieși din cont și să începi testul public pentru vizitatori?')) {
+            return;
+        }
+    }
     renderPublicLeadStartModal();
 }
 window.startPublicInitialTest = startPublicInitialTest;
@@ -570,7 +612,7 @@ export function renderPublicLeadStartModal() {
                     <label class="custom-checkbox-wrapper" for="start-gdpr">
                         <input type="checkbox" id="start-gdpr" ${savedGdpr ? 'checked' : ''} required>
                         <span style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.45; cursor: pointer;">
-                            * Am citit și sunt de acord cu <a href="/politica-de-confidentialitate.html" id="link-privacy-policy" style="color: var(--accent-blue, #38bdf8); text-decoration: underline;">Politica de Confidențialitate</a>. 
+                            * Am citit și sunt de acord cu <a href="/politica-de-confidentialitate.html" target="_blank" rel="noopener" id="link-privacy-policy" style="color: var(--accent-blue, #38bdf8); text-decoration: underline;">Politica de Confidențialitate</a>. 
                             Sunt de acord să fiu contactat pe WhatsApp cu rezultatul testului și detaliile sesiunii gratuite.
                         </span>
                     </label>
@@ -601,7 +643,13 @@ export function renderPublicLeadStartModal() {
         let cleaned = val.trim().replace(/[\s\-\.\(\)]/g, '');
         if (cleaned.startsWith('+40')) cleaned = '0' + cleaned.substring(3);
         else if (cleaned.startsWith('40') && cleaned.length > 10) cleaned = '0' + cleaned.substring(2);
-        return cleaned.replace(/\D/g, '').slice(0, 10);
+        cleaned = cleaned.replace(/\D/g, '').slice(0, 10);
+        
+        if (cleaned.length === 1 && cleaned !== '0') cleaned = '0';
+        if (cleaned.length >= 2 && !cleaned.startsWith('07')) {
+            cleaned = '07' + cleaned.substring(2).replace(/^[^0-9]+/, '');
+        }
+        return cleaned.slice(0, 10);
     }
 
     function validatePhoneLive(showIncomplete = false) {
@@ -695,6 +743,7 @@ export function renderPublicLeadStartModal() {
     if (privacyLink) {
         privacyLink.addEventListener('click', (e) => {
             e.preventDefault();
+            e.stopPropagation();
             saveLeadDraft();
             try {
                 localStorage.setItem('quiz_lead_modal_open', 'true');
@@ -940,6 +989,8 @@ export async function submitResult(timeTakenMs) {
         clearStateFromStorage();
 
         const results = {
+            examType: state.examType,
+            totalQuestions: questions.length,
             totalCorrect: (data.evaluatedDetails || []).filter(d => d.isCorrect).length,
             totalPoints: data.score,
             maxPoints: data.totalPoints,
@@ -969,25 +1020,9 @@ export async function submitResult(timeTakenMs) {
         }
 
         if (state.assignedTestId) {
-            const totalCorrect = results.totalCorrect;
-            const totalQuestions = questions.length;
-            const earnedXpVal = (data && data.earned_xp !== undefined) ? data.earned_xp : (totalCorrect * 10);
-            els.resultsContainer.innerHTML = `
-                        <div class="empty-state">
-                            <div style="font-size: 48px; margin-bottom: 12px;">${totalCorrect > 0 ? '🎉' : '📝'}</div>
-                            <h2 style="color:var(--accent-green); margin-bottom: 10px;">Ai finalizat tema!</h2>
-                            <p style="font-size: 14px; color: var(--text-secondary); margin-bottom: 16px;">
-                                Răspunsuri corecte: <strong style="color: #fff;">${totalCorrect} din ${totalQuestions}</strong>
-                            </p>
-                            <div style="margin-bottom: 20px;">
-                                <span style="display: inline-flex; align-items: center; gap: 6px; background: ${earnedXpVal > 0 ? 'rgba(251, 191, 36, 0.12)' : 'rgba(255, 255, 255, 0.05)'}; border: 1px solid ${earnedXpVal > 0 ? 'rgba(251, 191, 36, 0.35)' : 'rgba(255, 255, 255, 0.1)'}; color: ${earnedXpVal > 0 ? '#fbbf24' : 'var(--text-muted)'}; font-weight: 800; font-size: 16px; padding: 6px 16px; border-radius: 20px;">
-                                    ⚡ +${earnedXpVal} XP ${earnedXpVal > 0 ? 'Câștigați!' : '(0 răspunsuri corecte)'}
-                                </span>
-                            </div>
-                            <p style="color:var(--text-secondary); margin-bottom: 30px;">Rezultatele au fost trimise către profesor.</p>
-                            <button class="btn btn-primary" onclick="backToDashboard()">Înapoi la Panou</button>
-                        </div>
-                    `;
+            results.isAssignedHomework = true;
+            window.lastResults = results;
+            renderResults(results);
         } else {
             window.lastResults = results;
             renderResults(results);
@@ -1062,7 +1097,133 @@ export function selectAnswer(index) {
     if (els.btnNext) {
         els.btnNext.disabled = false;
     }
+    renderQuizPalette();
 }
+
+export function renderQuizPalette() {
+    const palette = document.getElementById('quiz-nav-palette');
+    if (!palette || !Array.isArray(questions) || questions.length === 0) return;
+    const flaggedSet = new Set(Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : []);
+    palette.innerHTML = questions.map((_, i) => {
+        const isCurrent = i === state.currentQuestion;
+        const isAnswered = state.answers && state.answers[i] !== null && state.answers[i] !== undefined;
+        const isFlagged = flaggedSet.has(i);
+        const cls = [
+            'quiz-palette-pill',
+            isCurrent ? 'is-current' : '',
+            isAnswered ? 'is-answered' : '',
+            isFlagged ? 'is-flagged' : ''
+        ].filter(Boolean).join(' ');
+        return `<button type="button" class="${cls}" onclick="jumpToQuestion(${i})" title="Întrebarea ${i + 1}${isFlagged ? ' (Marcată)' : ''}${isAnswered ? ' (Răspuns)' : ' (Nerăspuns)'}">${i + 1}${isFlagged ? '<span class="pill-flag-dot"></span>' : ''}</button>`;
+    }).join('');
+}
+
+export function toggleFlagQuestion() {
+    if (!Array.isArray(state.flaggedQuestions)) state.flaggedQuestions = [];
+    const idx = state.currentQuestion;
+    const pos = state.flaggedQuestions.indexOf(idx);
+    if (pos >= 0) {
+        state.flaggedQuestions.splice(pos, 1);
+    } else {
+        state.flaggedQuestions.push(idx);
+    }
+    saveStateToStorage();
+    const btnFlag = document.getElementById('btn-flag-question');
+    const flagText = document.getElementById('flag-question-text');
+    const isFlagged = state.flaggedQuestions.includes(idx);
+    if (btnFlag) btnFlag.classList.toggle('active', isFlagged);
+    if (flagText) flagText.textContent = isFlagged ? 'Marcată' : 'Marchează';
+    renderQuizPalette();
+}
+window.toggleFlagQuestion = toggleFlagQuestion;
+
+export function jumpToQuestion(targetIdx) {
+    if (typeof targetIdx !== 'number' || targetIdx < 0 || targetIdx >= questions.length) return;
+    closePreSubmitModal();
+    if (targetIdx === state.currentQuestion) return;
+    recordCurrentQuestionTime();
+    state.currentQuestion = targetIdx;
+    saveStateToStorage();
+    if (state.assignedTestId) saveAssignedProgress();
+    renderQuestion();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+window.jumpToQuestion = jumpToQuestion;
+
+export function openPreSubmitModal() {
+    const modal = document.getElementById('modal-pre-submit');
+    if (!modal) {
+        finishQuiz();
+        return;
+    }
+    const total = questions.length;
+    const unanswered = [];
+    for (let i = 0; i < total; i++) {
+        if (state.answers[i] === null || state.answers[i] === undefined) unanswered.push(i);
+    }
+    const answeredCount = total - unanswered.length;
+    const flagged = (Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : [])
+        .filter(i => i >= 0 && i < total)
+        .sort((a, b) => a - b);
+
+    const summaryEl = document.getElementById('pre-submit-summary');
+    const alertsEl = document.getElementById('pre-submit-alerts');
+
+    let timeMsg = '';
+    if (!state.assignedTestId && state.startTime && timerDurationMs > 0) {
+        const remainingMs = Math.max(0, timerDurationMs - (Date.now() - state.startTime));
+        const mins = Math.floor(remainingMs / 60000);
+        const secs = Math.floor((remainingMs % 60000) / 1000);
+        timeMsg = ` • Timp rămas: <strong>${mins}:${String(secs).padStart(2, '0')}</strong>`;
+    }
+
+    if (summaryEl) {
+        summaryEl.innerHTML = `Ai răspuns la <strong>${answeredCount} din ${total}</strong> întrebări${timeMsg}.`;
+    }
+
+    if (alertsEl) {
+        let html = '';
+        if (unanswered.length > 0) {
+            html += `
+                <div class="pre-submit-alert-box is-warning">
+                    <div class="pre-submit-alert-title">⚠️ ${unanswered.length} ${unanswered.length === 1 ? 'întrebare fără răspuns' : 'întrebări fără răspuns'} (click pentru a sări):</div>
+                    <div class="pre-submit-jump-list">
+                        ${unanswered.map(i => `<button type="button" class="pre-submit-jump-btn" onclick="jumpToQuestion(${i})">#${i + 1}</button>`).join('')}
+                    </div>
+                </div>
+            `;
+        }
+        if (flagged.length > 0) {
+            html += `
+                <div class="pre-submit-alert-box is-flag">
+                    <div class="pre-submit-alert-title">🚩 ${flagged.length} ${flagged.length === 1 ? 'întrebare marcată pentru verificare' : 'întrebări marcate pentru verificare'}:</div>
+                    <div class="pre-submit-jump-list">
+                        ${flagged.map(i => `<button type="button" class="pre-submit-jump-btn is-flag" onclick="jumpToQuestion(${i})">🚩 #${i + 1}</button>`).join('')}
+                    </div>
+                </div>
+            `;
+        }
+        if (!html) {
+            html = `<div class="pre-submit-alert-box is-ok">✅ Toate cele ${total} întrebări au răspuns selectat și nu ai întrebări marcate. Ești gata să predai lucrarea!</div>`;
+        }
+        alertsEl.innerHTML = html;
+    }
+
+    modal.style.display = 'flex';
+}
+window.openPreSubmitModal = openPreSubmitModal;
+
+export function closePreSubmitModal() {
+    const modal = document.getElementById('modal-pre-submit');
+    if (modal) modal.style.display = 'none';
+}
+window.closePreSubmitModal = closePreSubmitModal;
+
+export function confirmPreSubmit() {
+    closePreSubmitModal();
+    finishQuiz();
+}
+window.confirmPreSubmit = confirmPreSubmit;
 
 export function saveAssignedProgress() {
     if (!state.assignedTestId) return;
@@ -1078,7 +1239,8 @@ export function saveAssignedProgress() {
             student_username: state.studentUsername,
             answers_json: state.answers,
             time_taken_ms: state.startTime ? (Date.now() - state.startTime) : 0,
-            current_index: state.currentQuestion
+            current_index: state.currentQuestion,
+            questions_order: questions.map(q => q.id)
         })
     }).catch(e => console.error(e));
 }
@@ -1087,10 +1249,10 @@ export function saveAssignedProgress() {
    NAVIGATION
    ======================================================================== */
 export function goNext() {
-    if (state.answers[state.currentQuestion] === null) return;
+    recordCurrentQuestionTime();
 
     if (state.currentQuestion === questions.length - 1) {
-        finishQuiz();
+        openPreSubmitModal();
     } else {
         state.currentQuestion++;
         saveStateToStorage();
@@ -1102,6 +1264,7 @@ export function goNext() {
 
 export function goPrev() {
     if (state.currentQuestion > 0) {
+        recordCurrentQuestionTime();
         state.currentQuestion--;
         saveStateToStorage();
         if (state.assignedTestId) saveAssignedProgress();
@@ -1118,6 +1281,18 @@ export function goPrev() {
    QUESTION SELECTION & TEST TYPE
    ======================================================================== */
 
+export function startAssignedTestFromBtn(btn) {
+    if (!btn || !btn.dataset) return;
+    let qids = [];
+    try {
+        qids = JSON.parse(btn.dataset.qids || '[]');
+    } catch (e) {
+        qids = [];
+    }
+    return window.startAssignedTest(btn.dataset.id, btn.dataset.exam, qids, btn.dataset.title || '');
+}
+window.startAssignedTestFromBtn = startAssignedTestFromBtn;
+
 window.startAssignedTest = async function (assignedTestId, examType, questionsIds, testTitle = '') {
     if (state.isExpired) {
         showToast('Abonamentul tău a expirat. Contactează profesorul pentru reînnoire.', true);
@@ -1133,6 +1308,7 @@ window.startAssignedTest = async function (assignedTestId, examType, questionsId
 
     try {
         let hasProgress = false;
+        let progressQuestionsOrder = null;
         // --- Fetch Progress ---
         try {
             const token = localStorage.getItem('active_student_token') || '';
@@ -1147,12 +1323,17 @@ window.startAssignedTest = async function (assignedTestId, examType, questionsId
                     state.currentQuestion = progData.current_index || 0;
                     // Adjust start time so elapsed calculation works
                     state.startTime = Date.now() - (progData.time_taken_ms || 0);
+                    if (Array.isArray(progData.questions_order) && progData.questions_order.length > 0) {
+                        progressQuestionsOrder = progData.questions_order;
+                    }
                 }
             }
         } catch (e) { console.error('Eroare fetch progress', e); }
         // ----------------------
 
-        const res = await apiFetch(`/.netlify/functions/fetch-questions?ids=${questionsIds.join(',')}`);
+        const idsToFetch = (hasProgress && progressQuestionsOrder) ? progressQuestionsOrder : questionsIds;
+        const legacyFlag = (hasProgress && !progressQuestionsOrder) ? '&legacySort=true' : '';
+        const res = await apiFetch(`/.netlify/functions/fetch-questions?ids=${idsToFetch.join(',')}${legacyFlag}`);
         if (!res.ok) throw new Error();
         const fetchedQs = await res.json();
 
@@ -1456,146 +1637,164 @@ export async function loadDashboard(username, studentId) {
             const btnStartInit = document.getElementById('btn-start-initial');
             if (btnStartInit) btnStartInit.innerHTML = '🚀 Începe Testul Inițial';
 
-            // Fetch assigned tests (only if not expired and initial test is done)
-            if (!isExpired && hasCompletedInitial) {
-                try {
-                    const token = localStorage.getItem('active_student_token') || '';
-                    const asRes = await fetch(`/.netlify/functions/manage-assigned-tests?username=${encodeURIComponent(username)}`, {
-                        headers: { 'Authorization': 'Bearer ' + token }
-                    });
-                    if (asRes.ok) {
-                        const assignedTests = await asRes.json();
-                        const pendingTests = assignedTests.filter(t => t.status === 'pending');
-                        const dashAssigned = document.getElementById('dash-assigned-tests');
+            // Parallelize secondary dashboard loaders (assigned tests, daily mastery, practice coverage)
+            const needAssigned = !isExpired && hasCompletedInitial;
+            const needDaily = !isExpired && !resultsData.hasDailyToday && hasCompletedInitial;
+            const needPractice = isExpired || hasCompletedInitial;
 
-                        if (pendingTests.length > 0) {
-                            let html = '<div class="dash-section-header"><span class="dash-section-icon">🔥</span><h3 class="dash-section-title">Teme Asignate</h3></div>';
-                            pendingTests.forEach(pt => {
-                                const answered = pt.answered_count || 0;
-                                const total = pt.target_length || (pt.questions_ids ? pt.questions_ids.length : 0);
-                                const percent = total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0;
-                                const isLate = new Date(pt.deadline) < new Date();
-                                const btnText = answered > 0 ? 'Continuă Tema' : 'Începe Tema';
+            if (!needAssigned && dashAssigned) {
+                dashAssigned.style.display = 'none';
+                dashAssigned.innerHTML = '';
+            }
+            const renderDailyCompletedCard = (el) => {
+                if (!el) return;
+                el.innerHTML = `
+                    <div class="dash-section-header">
+                        <span class="dash-section-icon">🎯</span>
+                        <h3 class="dash-section-title" style="color: #34d399;">Test Zilnic Adaptiv</h3>
+                    </div>
+                    <div class="dash-daily-card" style="border-color: rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.08);">
+                        <div class="dash-daily-content">
+                            <div class="dash-hw-title" style="color: #a7f3d0; margin-bottom: 4px;">✅ Completat pentru astăzi</div>
+                            <div class="dash-hw-meta" style="margin-top: 0; line-height: 1.45; color: #cbd5e1;">
+                                Ai finalizat setul adaptiv de azi (remediere greșeli + consolidare capitole slabe + retenție). Revino mâine pentru un set nou!
+                            </div>
+                        </div>
+                    </div>
+                `;
+                el.style.display = 'block';
+            };
 
-                                html += `
-                                    <div class="dash-hw-card ${isLate ? 'is-late' : ''}">
-                                        <div class="dash-hw-header">
-                                            <div class="dash-hw-title">${escapeHtml(pt.title || ('Test ' + pt.exam_type))}</div>
-                                            <div class="dash-hw-badges">
-                                                <span class="dash-tag dash-tag-exam">${escapeHtml(pt.exam_type)}</span>
-                                                ${isLate 
-                                                    ? '<span class="dash-tag dash-tag-late">⚠️ Întârziat</span>' 
-                                                    : '<span class="dash-tag dash-tag-active">⏳ Activ</span>'
-                                                }
-                                            </div>
-                                        </div>
-                                        <div class="dash-hw-meta">
-                                            Termen predare: <strong>${formatEuropeanDateTime(pt.deadline)}</strong>
-                                        </div>
-                                        <div class="dash-hw-footer">
-                                            <div class="dash-hw-progress-info">
-                                                <span class="dash-hw-progress-text">${answered} / ${total} întrebări rezolvate (${percent}%)</span>
-                                                <div class="dash-hw-progress-bar">
-                                                    <div class="dash-hw-progress-fill" style="width: ${percent}%;"></div>
-                                                </div>
-                                            </div>
-                                            <button onclick='startAssignedTest("${pt.id}", "${pt.exam_type}", ${JSON.stringify(pt.questions_ids)}, "${(pt.title || "").replace(/"/g, "&quot;")}")' class="dash-btn-action">
-                                                <span>${btnText}</span>
-                                                <span class="btn-arrow">→</span>
-                                            </button>
+            if (!needDaily && dashDaily) {
+                if (!isExpired && hasCompletedInitial && resultsData.hasDailyToday) {
+                    renderDailyCompletedCard(dashDaily);
+                } else {
+                    dashDaily.style.display = 'none';
+                    dashDaily.innerHTML = '';
+                }
+            }
+
+            const studentToken = localStorage.getItem('active_student_token') || '';
+            const assignedTask = needAssigned
+                ? fetch(`/.netlify/functions/manage-assigned-tests?username=${encodeURIComponent(username)}`, {
+                    headers: { 'Authorization': 'Bearer ' + studentToken }
+                }).then(r => r.ok ? r.json() : null).catch(e => { console.error('Eroare fetch assigned tests', e); return null; })
+                : Promise.resolve(null);
+
+            const dailyTask = needDaily
+                ? apiFetch(`/.netlify/functions/fetch-mastery?username=${encodeURIComponent(username)}`)
+                    .then(r => r.ok ? r.json() : null).catch(e => { console.error('Eroare fetch daily test', e); return null; })
+                : Promise.resolve(null);
+
+            const practiceTask = needPractice
+                ? loadPracticeCoverage(username).catch(e => console.error('Eroare loadPracticeCoverage', e))
+                : Promise.resolve();
+
+            const [assignedTests, dailyData] = await Promise.all([assignedTask, dailyTask, practiceTask]);
+
+            if (needAssigned && Array.isArray(assignedTests)) {
+                const pendingTests = assignedTests.filter(t => t.status === 'pending');
+                if (pendingTests.length > 0) {
+                    let html = '<div class="dash-section-header"><span class="dash-section-icon">🔥</span><h3 class="dash-section-title">Teme Asignate</h3></div>';
+                    pendingTests.forEach(pt => {
+                        const answered = pt.answered_count || 0;
+                        const total = pt.target_length || (pt.questions_ids ? pt.questions_ids.length : 0);
+                        const percent = total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0;
+                        const isLate = new Date(pt.deadline) < new Date();
+                        const btnText = answered > 0 ? 'Continuă Tema' : 'Începe Tema';
+
+                        html += `
+                            <div class="dash-hw-card ${isLate ? 'is-late' : ''}">
+                                <div class="dash-hw-header">
+                                    <div class="dash-hw-title">${escapeHtml(pt.title || ('Test ' + pt.exam_type))}</div>
+                                    <div class="dash-hw-badges">
+                                        <span class="dash-tag dash-tag-exam">${escapeHtml(pt.exam_type)}</span>
+                                        ${isLate 
+                                            ? '<span class="dash-tag dash-tag-late">⚠️ Întârziat</span>' 
+                                            : '<span class="dash-tag dash-tag-active">⏳ Activ</span>'
+                                        }
+                                    </div>
+                                </div>
+                                <div class="dash-hw-meta">
+                                    Termen predare: <strong>${formatEuropeanDateTime(pt.deadline)}</strong>
+                                </div>
+                                <div class="dash-hw-footer">
+                                    <div class="dash-hw-progress-info">
+                                        <span class="dash-hw-progress-text">${answered} / ${total} întrebări rezolvate (${percent}%)</span>
+                                        <div class="dash-hw-progress-bar">
+                                            <div class="dash-hw-progress-fill" style="width: ${percent}%;"></div>
                                         </div>
                                     </div>
-                                `;
-                            });
-                            if (dashAssigned) {
-                                dashAssigned.innerHTML = html;
-                                dashAssigned.style.display = 'block';
-                            }
-                        } else {
-                            if (dashAssigned) {
-                                dashAssigned.style.display = 'none';
-                                dashAssigned.innerHTML = '';
-                            }
-                        }
+                                    <button type="button" data-id="${escapeHtml(pt.id)}" data-exam="${escapeHtml(pt.exam_type)}" data-qids="${escapeHtml(JSON.stringify(pt.questions_ids || []))}" data-title="${escapeHtml(pt.title || '')}" onclick="startAssignedTestFromBtn(this)" class="dash-btn-action">
+                                        <span>${btnText}</span>
+                                        <span class="btn-arrow">→</span>
+                                    </button>
+                                </div>
+                            </div>
+                        `;
+                    });
+                    if (dashAssigned) {
+                        dashAssigned.innerHTML = html;
+                        dashAssigned.style.display = 'block';
                     }
-                } catch (e) {
-                    console.error('Eroare fetch assigned tests', e);
-                }
-            } else {
-                if (dashAssigned) {
+                } else if (dashAssigned) {
                     dashAssigned.style.display = 'none';
                     dashAssigned.innerHTML = '';
                 }
             }
 
-            // Fetch Daily Test (Coada Azi)
-            if (isExpired || resultsData.hasDailyToday || !hasCompletedInitial) {
-                if (dashDaily) {
-                    dashDaily.style.display = 'none';
-                    dashDaily.innerHTML = '';
-                }
-            } else {
-                try {
-                    const dailyRes = await apiFetch(`/.netlify/functions/fetch-mastery?username=${encodeURIComponent(username)}`);
-                    if (dailyRes.ok) {
-                        const dailyData = await dailyRes.json();
-                        const isDailyDone = !!(dailyData.hasDailyToday || resultsData.hasDailyToday);
-                        if (isDailyDone || !hasCompletedInitial) {
-                            if (dashDaily) {
-                                dashDaily.style.display = 'none';
-                                dashDaily.innerHTML = '';
-                            }
-                        } else {
-                            const catArray = Object.keys(dailyData.mastery || {}).map(catName => ({
-                                category: catName,
-                                percent: dailyData.mastery[catName].percentage,
-                                mastered: dailyData.mastery[catName].correct,
-                                total: dailyData.mastery[catName].seen
-                            }));
-                            let weakCats = catArray.filter(c => c.percent < 60 && c.total > 0).sort((a,b) => a.percent - b.percent);
-                            let coadaText = "Azi poți începe cu un test echilibrat de cunoștințe.";
-                            if (weakCats.length > 0) {
-                                coadaText = `Astăzi ar trebui să revizuiești întrebările greșite la <strong>${escapeHtml(weakCats[0].category)}</strong> și să îți fortifici cunoștințele.`;
-                                if (weakCats.length > 1) {
-                                    coadaText = `Astăzi ai de revizuit întrebări la <strong>${escapeHtml(weakCats[0].category)}</strong> și de lucrat suplimentar la <strong>${escapeHtml(weakCats[1].category)}</strong>.`;
-                                }
-                            }
-
-                            if (dashDaily) {
-                                dashDaily.innerHTML = `
-                                    <div class="dash-section-header">
-                                        <span class="dash-section-icon">🎯</span>
-                                        <h3 class="dash-section-title" style="color: #38bdf8;">Test Zilnic Adaptiv</h3>
-                                    </div>
-                                    <div class="dash-daily-card">
-                                        <div class="dash-daily-content">
-                                            <div class="dash-hw-title" style="color: #e0f2fe; margin-bottom: 4px;">Antrenament Personalizat</div>
-                                            <div class="dash-hw-meta" style="margin-top: 0; line-height: 1.45; color: #cbd5e1;">
-                                                ${coadaText}
-                                            </div>
-                                        </div>
-                                        <button onclick="startTest('intermediar', 'Zilnic')" class="dash-btn-action dash-btn-daily" style="flex-shrink: 0;">
-                                            <span>Începe Testul Zilnic</span>
-                                            <span class="btn-arrow">→</span>
-                                        </button>
-                                    </div>
-                                `;
-                                dashDaily.style.display = 'block';
-                            }
+            if (needDaily && dailyData) {
+                const isDailyDone = !!(dailyData.hasDailyToday || resultsData.hasDailyToday);
+                if (isDailyDone || !hasCompletedInitial) {
+                    if (isDailyDone && hasCompletedInitial && !isExpired) {
+                        renderDailyCompletedCard(dashDaily);
+                    } else if (dashDaily) {
+                        dashDaily.style.display = 'none';
+                        dashDaily.innerHTML = '';
+                    }
+                } else {
+                    const catArray = Object.keys(dailyData.mastery || {}).map(catName => ({
+                        category: catName,
+                        percent: dailyData.mastery[catName].percentage,
+                        mastered: dailyData.mastery[catName].correct,
+                        total: dailyData.mastery[catName].seen
+                    }));
+                    let weakCats = catArray.filter(c => c.percent < 60 && c.total > 0).sort((a,b) => a.percent - b.percent);
+                    let coadaText = "Azi poți începe cu un test echilibrat de cunoștințe.";
+                    if (weakCats.length > 0) {
+                        coadaText = `Astăzi ar trebui să revizuiești întrebările greșite la <strong>${escapeHtml(weakCats[0].category)}</strong> și să îți fortifici cunoștințele.`;
+                        if (weakCats.length > 1) {
+                            coadaText = `Astăzi ai de revizuit întrebări la <strong>${escapeHtml(weakCats[0].category)}</strong> și de lucrat suplimentar la <strong>${escapeHtml(weakCats[1].category)}</strong>.`;
                         }
                     }
-                } catch (e) {
-                    console.error('Eroare fetch daily test', e);
+
+                    if (dashDaily) {
+                        dashDaily.innerHTML = `
+                            <div class="dash-section-header">
+                                <span class="dash-section-icon">🎯</span>
+                                <h3 class="dash-section-title" style="color: #38bdf8;">Test Zilnic Adaptiv</h3>
+                            </div>
+                            <div class="dash-daily-card">
+                                <div class="dash-daily-content">
+                                    <div class="dash-hw-title" style="color: #e0f2fe; margin-bottom: 4px;">Antrenament Personalizat</div>
+                                    <div class="dash-hw-meta" style="margin-top: 0; line-height: 1.45; color: #cbd5e1;">
+                                        ${coadaText}
+                                    </div>
+                                </div>
+                                <button onclick="startTest('intermediar', 'Zilnic')" class="dash-btn-action dash-btn-daily" style="flex-shrink: 0;">
+                                    <span>Începe Testul Zilnic</span>
+                                    <span class="btn-arrow">→</span>
+                                </button>
+                            </div>
+                        `;
+                        dashDaily.style.display = 'block';
+                    }
                 }
             }
 
-            // Load Module 1 Category Practice Coverage (for expired or active students who completed initial or have practice data)
-            if (isExpired || hasCompletedInitial) {
-                await loadPracticeCoverage(username);
-                if (isExpired) {
-                    const practiceCatWrapper = document.getElementById('practice-categories-wrapper');
-                    if (practiceCatWrapper) practiceCatWrapper.style.display = 'none';
-                }
+            if (isExpired) {
+                const practiceCatWrapper = document.getElementById('practice-categories-wrapper');
+                if (practiceCatWrapper) practiceCatWrapper.style.display = 'none';
             }
 
             showScreen('dashboard');
@@ -1821,6 +2020,7 @@ export function startQuiz(isResume = false) {
     if (!isResume) {
         state.currentQuestion = 0;
         state.answers = new Array(questions.length).fill(null);
+        state.flaggedQuestions = [];
         state.startTime = Date.now();
         state.endTime = null;
         state.blurCount = 0;
@@ -1932,6 +2132,7 @@ export function restartQuiz() {
     clearStateFromStorage();
     state.currentQuestion = 0;
     state.answers = [];
+    state.flaggedQuestions = [];
     state.startTime = null;
     state.endTime = null;
     state.blurCount = 0;

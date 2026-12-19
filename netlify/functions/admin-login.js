@@ -6,15 +6,7 @@ const rateLimitCache = {};
 
 exports.handler = async function(event, context) {
     const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
@@ -31,6 +23,20 @@ exports.handler = async function(event, context) {
 
         const clientIp = utils.getClientIp(event);
         const now = Date.now();
+        if (Object.keys(rateLimitCache).length > 200) {
+            for (const k of Object.keys(rateLimitCache)) {
+                const entry = rateLimitCache[k];
+                if (!entry || (entry.lockUntil <= now && entry.attempts < 5)) {
+                    delete rateLimitCache[k];
+                }
+            }
+            const remainingKeys = Object.keys(rateLimitCache);
+            if (remainingKeys.length > 500) {
+                for (const k of remainingKeys.slice(0, remainingKeys.length - 500)) {
+                    delete rateLimitCache[k];
+                }
+            }
+        }
         if (!rateLimitCache[clientIp]) rateLimitCache[clientIp] = { attempts: 0, lockUntil: 0 };
         const record = rateLimitCache[clientIp];
 

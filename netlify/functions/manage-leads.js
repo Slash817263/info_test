@@ -26,11 +26,10 @@ exports.handler = async function(event, context) {
             const action = params.action || 'list_leads';
 
             if (action === 'list_leads') {
-                const res = await fetch(`${supabaseUrl}/rest/v1/results?test_type=eq.lead_diagnostic&order=created_at.desc`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                if (!res.ok) throw new Error(await res.text());
-                const leads = await res.json();
+                const leads = await utils.fetchAllSupabaseRows(
+                    `${supabaseUrl}/rest/v1/results?test_type=eq.lead_diagnostic&order=created_at.desc`,
+                    supabaseKey
+                );
                 return { statusCode: 200, headers, body: JSON.stringify(leads) };
             }
 
@@ -42,12 +41,12 @@ exports.handler = async function(event, context) {
 
             if (action === 'convert_lead') {
                 const { lead_id, username, password, full_name } = body;
-                if (!lead_id || !username || !password) {
-                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'lead_id, username și password sunt obligatorii.' }) };
+                if (!lead_id || !/^\d+$/.test(String(lead_id)) || !username || !String(username).trim() || !password || !String(password).trim()) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'lead_id (numeric), username și password sunt obligatorii.' }) };
                 }
 
                 // 1. Check if student already exists or create student
-                const cleanUsername = username.trim().toLowerCase();
+                const cleanUsername = String(username).trim().toLowerCase();
                 const studentCheck = await fetch(`${supabaseUrl}/rest/v1/students?username=eq.${encodeURIComponent(cleanUsername)}`, {
                     headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
                 });
@@ -82,7 +81,8 @@ exports.handler = async function(event, context) {
 
                     const studentPayload = {
                         username: cleanUsername,
-                        password: utils.hashPassword(password.trim()),
+                        full_name: (full_name || '').trim() || null,
+                        password: utils.hashPassword(String(password).trim()),
                         phone_number: leadPhone || null,
                         expires_at: calculatedExpiresAt,
                         gdpr_consent: {
@@ -107,9 +107,10 @@ exports.handler = async function(event, context) {
 
                     if (!createStudentRes.ok) {
                         const errTxt = await createStudentRes.text();
-                        if (errTxt.includes('gdpr_consent') || errTxt.includes('expires_at') || errTxt.includes('column')) {
+                        if (errTxt.includes('gdpr_consent') || errTxt.includes('expires_at') || errTxt.includes('full_name') || errTxt.includes('column')) {
                             if (errTxt.includes('gdpr_consent')) delete studentPayload.gdpr_consent;
                             if (errTxt.includes('expires_at')) delete studentPayload.expires_at;
+                            if (errTxt.includes('full_name')) delete studentPayload.full_name;
                             createStudentRes = await fetch(`${supabaseUrl}/rest/v1/students`, {
                                 method: 'POST',
                                 headers: {
@@ -160,7 +161,7 @@ exports.handler = async function(event, context) {
 
             } else if (action === 'delete_lead') {
                 const lead_id = body.lead_id;
-                if (!lead_id) return { statusCode: 400, headers, body: JSON.stringify({ error: 'lead_id is required' }) };
+                if (!lead_id || !/^\d+$/.test(String(lead_id))) return { statusCode: 400, headers, body: JSON.stringify({ error: 'lead_id numeric este obligatoriu' }) };
 
                 const delRes = await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${lead_id}`, {
                     method: 'DELETE',

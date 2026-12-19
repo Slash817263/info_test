@@ -4,40 +4,14 @@ const RATE_LIMIT_MS = 60000;
 const MAX_REQUESTS_PER_MIN = 15;
 
 exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, x-admin-token, X-Admin-Token',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
     }
 
     const ip = utils.getClientIp(event);
-    const now = Date.now();
-    if (!rateLimitCache[ip]) {
-        rateLimitCache[ip] = { count: 1, first: now };
-    } else {
-        if (now - rateLimitCache[ip].first > RATE_LIMIT_MS) {
-            rateLimitCache[ip] = { count: 1, first: now };
-        } else {
-            rateLimitCache[ip].count++;
-        }
-    }
-
-    if (Object.keys(rateLimitCache).length > 200) {
-        for (const k in rateLimitCache) {
-            if (now - rateLimitCache[k].first > RATE_LIMIT_MS) delete rateLimitCache[k];
-        }
-    }
-
-    if (rateLimitCache[ip].count > MAX_REQUESTS_PER_MIN) {
+    if (!utils.checkRateLimit(rateLimitCache, ip, RATE_LIMIT_MS, MAX_REQUESTS_PER_MIN).allowed) {
         return { statusCode: 429, headers, body: JSON.stringify({ error: 'Prea multe încercări. Te rugăm să aștepți un minut.' }) };
     }
 
@@ -45,8 +19,8 @@ exports.handler = async function(event, context) {
         return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
     }
 
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Missing Supabase vars' }) };

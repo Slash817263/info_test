@@ -19,23 +19,18 @@ exports.handler = async function(event, context) {
     }
 
     try {
-        const response = await fetch(`${supabaseUrl}/rest/v1/waiting_questions?select=*&order=id.asc`, {
-            headers: {
-                'apikey': supabaseKey,
-                'Authorization': `Bearer ${supabaseKey}`
-            }
-        });
+        const data = await utils.fetchAllSupabaseRows(
+            `${supabaseUrl}/rest/v1/waiting_questions?select=*&order=id.asc`,
+            supabaseKey
+        );
 
-        if (response.ok) {
-            const data = await response.json();
-            if (Array.isArray(data)) {
-                const mapped = data.map(q => ({ ...q, exam_type: q.exam_type || 'Initial' }));
-                return {
-                    statusCode: 200,
-                    headers,
-                    body: JSON.stringify(mapped)
-                };
-            }
+        if (Array.isArray(data)) {
+            const mapped = data.map(q => ({ ...q, exam_type: q.exam_type || 'Initial' }));
+            return {
+                statusCode: 200,
+                headers,
+                body: JSON.stringify(mapped)
+            };
         }
 
         return {

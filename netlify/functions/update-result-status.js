@@ -1,4 +1,5 @@
 const utils = require('./_utils');
+const { isMissingRelationOrColumnError } = require('./_studentHistory');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -40,7 +41,7 @@ exports.handler = async function(event, context) {
         const isDiscussed = body.discussed === true || body.status === 'discussed' || body.status === 'discutat';
         const newEmailVal = isDiscussed ? 'discussed' : null;
 
-        const patchRes = await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${id}`, {
+        let patchRes = await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${id}`, {
             method: 'PATCH',
             headers: {
                 'apikey': supabaseKey,
@@ -49,13 +50,33 @@ exports.handler = async function(event, context) {
                 'Prefer': 'return=representation'
             },
             body: JSON.stringify({
+                is_discussed: isDiscussed,
                 student_email: newEmailVal
             })
         });
 
         if (!patchRes.ok) {
             const errText = await patchRes.text().catch(() => '');
-            return utils.createErrorResponse(patchRes.status, `Failed to update result status: ${errText}`, headers);
+            if (isMissingRelationOrColumnError(patchRes.status, errText)) {
+                patchRes = await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${id}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'apikey': supabaseKey,
+                        'Authorization': `Bearer ${supabaseKey}`,
+                        'Content-Type': 'application/json',
+                        'Prefer': 'return=representation'
+                    },
+                    body: JSON.stringify({
+                        student_email: newEmailVal
+                    })
+                });
+                if (!patchRes.ok) {
+                    const retryErr = await patchRes.text().catch(() => '');
+                    return utils.createErrorResponse(patchRes.status, `Failed to update result status: ${retryErr}`, headers);
+                }
+            } else {
+                return utils.createErrorResponse(patchRes.status, `Failed to update result status: ${errText}`, headers);
+            }
         }
 
         const updatedData = await patchRes.json().catch(() => []);
@@ -67,6 +88,7 @@ exports.handler = async function(event, context) {
                 success: true,
                 id: Number(id),
                 discussed: isDiscussed,
+                is_discussed: isDiscussed,
                 result: updatedData[0] || null
             })
         };

@@ -26,38 +26,43 @@ export function formatEuropeanDateTime(isoString) {
 }
 window.formatEuropeanDateTime = formatEuropeanDateTime;
 
+export function isSafeImageUrl(url) {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    return /^(https?:\/\/|\/|data:image\/(png|jpe?g|gif|webp|bmp);base64,|blob:)/i.test(trimmed);
+}
+
 export function parseImageUrls(imageVal) {
     if (!imageVal) return [];
-    if (Array.isArray(imageVal)) return imageVal.filter(Boolean);
-    if (typeof imageVal === 'string') {
+    let urls = [];
+    if (Array.isArray(imageVal)) {
+        urls = imageVal;
+    } else if (typeof imageVal === 'string') {
         const trimmed = imageVal.trim();
         if (!trimmed) return [];
         if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
             try {
                 const parsed = JSON.parse(trimmed);
-                if (Array.isArray(parsed)) return parsed.filter(Boolean);
+                if (Array.isArray(parsed)) urls = parsed;
             } catch (e) {}
+        } else if (trimmed.includes('\n')) {
+            urls = trimmed.split('\n').map(s => s.trim());
+        } else if (trimmed.includes(',') && !trimmed.startsWith('data:')) {
+            urls = trimmed.split(',').map(s => s.trim());
+        } else {
+            urls = [trimmed];
         }
-        if (trimmed.includes('\n')) {
-            return trimmed.split('\n').map(s => s.trim()).filter(Boolean);
-        }
-        if (trimmed.includes(',') && !trimmed.startsWith('data:')) {
-            return trimmed.split(',').map(s => s.trim()).filter(Boolean);
-        }
-        return [trimmed];
     }
-    return [];
+    return urls.filter(isSafeImageUrl);
 }
 
 export function cleanSymbols(str) {
     if (!str) return '';
-    return str
-        .replace(/≥/g, '>=')
-        .replace(/≤/g, '<=')
-        .replace(/≠/g, '!=')
-        .replace(/←/g, '=')
-        .replace(/→/g, '=')
-        .replace(/\\n/g, '\n');
+    if (typeof window !== 'undefined' && window.AcaDeRenderer) {
+        return window.AcaDeRenderer.normalizeDisplayText(str);
+    }
+    return String(str);
 }
 
 let toastTimer = null;

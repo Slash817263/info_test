@@ -153,7 +153,7 @@ export function renderCategoryDiagnosticSection(details) {
                         <line x1="12" y1="16" x2="12.01" y2="16"></line>
                     </svg>
                     <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
-                        Au fost identificate goluri de materie majore la <strong>${criticalCategories.map(c => c.name).join(', ')}</strong>.
+                        Au fost identificate goluri de materie majore la <strong>${criticalCategories.map(c => escapeHtml(c.name)).join(', ')}</strong>.
                     </div>
                 </div>
             ` : ''}
@@ -171,15 +171,23 @@ export function renderCategoryDiagnosticSection(details) {
 export function renderResults(results) {
     const elapsed = state.endTime - state.startTime;
     const timeStr = formatTime(elapsed);
-    const percent = Math.round((results.totalCorrect / questions.length) * 100);
+    const totalQs = results.totalQuestions || questions.length || (results.details ? results.details.length : 0);
+    const percent = totalQs > 0 ? Math.round((results.totalCorrect / totalQs) * 100) : 0;
+    const isAftExam = String(results.examType || state.examType || '').toLowerCase() === 'academie' && totalQs === 9;
+    const aftGrade = isAftExam ? Math.min(10, (results.totalCorrect || 0) + 1) : null;
 
-    let html = `
-            <div class="results-header">
-                <div class="results-icon">${results.level.icon}</div>
-                <h2>Rezultatele tale</h2>
-                <p class="results-name">${escapeHtml(state.studentUsername)}</p>
+    const scoreDisplayHtml = isAftExam
+        ? `
+            <div class="score-display">
+                <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: #34d399; margin-bottom: 6px;">🎓 Notă Oficială Examen AFT</div>
+                <div class="score-value">
+                    <span class="score-number" id="score-animated">0</span>
+                    <span class="score-max">/10</span>
+                </div>
+                <div class="score-percent"><strong>${results.totalCorrect}/9</strong> corecte + <strong>1 punct din oficiu</strong> (${results.totalPoints}/${results.maxPoints} pct)</div>
             </div>
-
+        `
+        : `
             <div class="score-display">
                 <div class="score-value">
                     <span class="score-number" id="score-animated">0</span>
@@ -187,6 +195,25 @@ export function renderResults(results) {
                 </div>
                 <div class="score-percent">${percent}% din punctaj</div>
             </div>
+        `;
+
+    const isGuestUser = !!(state.isPublicInitial || !localStorage.getItem('active_student_token'));
+    const isHomework = !!results.isAssignedHomework;
+    const hwBannerHtml = isHomework ? `
+            <div style="margin-bottom: 18px; padding: 12px 16px; border-radius: 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(52, 211, 153, 0.4); color: #a7f3d0; font-size: 14px; font-weight: 600; text-align: center;">
+                ✅ Tema a fost predată profesorului! Mai jos poți analiza imediat fiecare răspuns și explicațiile.
+            </div>
+    ` : '';
+
+    let html = `
+            ${hwBannerHtml}
+            <div class="results-header">
+                <div class="results-icon">${results.level.icon}</div>
+                <h2>${isHomework ? 'Ai finalizat tema!' : 'Rezultatele tale'}</h2>
+                <p class="results-name">${escapeHtml(state.studentUsername)}</p>
+            </div>
+
+            ${scoreDisplayHtml}
 
             <div class="level-container">
                 <div class="level-badge ${results.level.class}">
@@ -239,34 +266,39 @@ export function renderResults(results) {
                 </div>
                 <div class="review-list">
                     ${results.details.map(d => {
+        const R = window.AcaDeRenderer;
         const diffClass = `review-diff-${d.difficulty}`;
         const correctClass = d.isCorrect ? 'review-correct' : 'review-wrong';
         const icon = d.isCorrect ? '✓' : '✗';
         const studentOptText = d.studentAnswer !== null ? (d.options[d.studentAnswer] || '—') : '—';
         const correctOptText = d.options[d.correctAnswer] || '—';
+        const renderedStudentOpt = (d.studentAnswer !== null && R) ? R.renderOptionHtml(studentOptText, d.type, d.subcategory) : escapeHtml(studentOptText);
+        const renderedCorrectOpt = (d.options[d.correctAnswer] !== undefined && R) ? R.renderOptionHtml(correctOptText, d.type, d.subcategory) : escapeHtml(correctOptText);
         const detail = d.isCorrect
-            ? `<div style="color:var(--accent-green);">Răspuns corect: <strong>${escapeHtml(correctOptText)}</strong></div>`
-            : `<div style="margin-bottom:4px; color:var(--accent-red);">Răspunsul tău: <strong>${escapeHtml(studentOptText)}</strong></div><div style="color:var(--accent-green);">Răspuns corect: <strong>${escapeHtml(correctOptText)}</strong></div>`;
+            ? `<div style="color:var(--accent-green);">Răspuns corect: <strong>${renderedCorrectOpt}</strong></div>`
+            : `<div style="margin-bottom:4px; color:var(--accent-red);">Răspunsul tău: <strong>${renderedStudentOpt}</strong></div><div style="color:var(--accent-green);">Răspuns corect: <strong>${renderedCorrectOpt}</strong></div>`;
 
-        // Show hint on final review ONLY for intermediate tests (not initial, not tema)
-        const isIntermediate = (state.testType === 'intermediar' && !state.assignedTestId && state.examType !== 'Initial');
-        const hintHtml = (isIntermediate && d.hint && d.hint.trim() !== '') ? `
+        // Show hint on final review for intermediate tests AND submitted assigned homework (never for initial)
+        const showReviewHints = ((state.testType === 'intermediar' || results.isAssignedHomework || !!state.assignedTestId) && state.examType !== 'Initial');
+        const renderedHint = (d.hint && d.hint.trim() !== '') ? (R ? R.renderRichTextHtml(d.hint.trim()) : escapeHtml(d.hint)) : '';
+        const hintHtml = (showReviewHints && renderedHint) ? `
             <div class="review-hint-wrapper" style="margin-top:10px;">
                 <button type="button" class="btn-hint-inline" onclick="event.stopPropagation(); toggleReviewHint('rev-hint-${d.number}')">
                     <span>💡</span> HINT
                 </button>
                 <div id="rev-hint-${d.number}" class="review-hint-box" style="display:none; margin-top:8px;">
                     <div style="font-weight:700; color:#fbbf24; margin-bottom:4px; font-size:11px; text-transform:uppercase;">💡 Indiciu / Explicație:</div>
-                    <div style="color:#e2e8f0; line-height:1.5;">${escapeHtml(d.hint)}</div>
+                    <div style="color:#e2e8f0; line-height:1.5;">${renderedHint}</div>
                 </div>
             </div>
         ` : '';
 
-        const codeHtml = d.code ? `<pre class="detail-code" style="background:#0c0d1e; padding:10px; border-radius:4px; font-size:12px; color:#a6accd; margin:8px 0; overflow-x:auto;"><code class="language-cpp">${escapeHtml(d.code)}</code></pre>` : '';
+        const codeHtml = d.code ? `<div class="detail-code">${R ? R.renderCodeBlockHtml(d.code, { subcategory: d.subcategory }) : `<pre style="margin:0;"><code class="language-cpp">${escapeHtml(d.code)}</code></pre>`}</div>` : '';
+        const renderedQuestionText = R ? R.renderRichTextHtml(d.text) : escapeHtml(d.text);
         const dImgs = parseImageUrls(d.image_url);
         const imageHtml = dImgs.length > 0 ? `
             <div class="question-images-container" style="display:flex; flex-direction:column; align-items:center; gap:8px; margin:10px auto; text-align:center;">
-                ${dImgs.map(url => `<img src="${url}" class="question-img-item" style="max-height:160px; border-radius:6px; margin:0 auto;" onclick="openLightbox('${url}')">`).join('')}
+                ${dImgs.map(url => `<img src="${escapeHtml(url)}" class="question-img-item" style="max-height:160px; border-radius:6px; margin:0 auto;" onclick="openLightbox(this.src)">`).join('')}
             </div>` : '';
 
         return `
@@ -274,13 +306,13 @@ export function renderResults(results) {
                                 <div class="review-header-row">
                                     <span class="review-num">${d.number}</span>
                                     <span class="review-diff ${diffClass}"></span>
-                                    <span class="review-text">${escapeHtml(d.text.replace(/\\n/g, '\n'))}</span>
+                                    <span class="review-text">${renderedQuestionText}</span>
                                     <span class="review-icon">${icon}</span>
                                     <span class="review-chevron">▼</span>
                                 </div>
                                 <div class="review-answer-detail" onclick="event.stopPropagation()">
                                     <div style="font-size:11px; font-weight:700; color:var(--accent-purple); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">Enunțul întrebării:</div>
-                                    <div style="font-size:14px; font-weight:600; color:var(--text-primary); margin-bottom:10px; line-height:1.6; white-space:pre-wrap;">${escapeHtml(d.text.replace(/\\n/g, '\n'))}</div>
+                                    <div style="font-size:14px; font-weight:600; color:var(--text-primary); margin-bottom:10px; line-height:1.6; white-space:pre-wrap;">${renderedQuestionText}</div>
                                     ${codeHtml}
                                     ${imageHtml}
                                     <div style="background:rgba(255,255,255,0.03); padding:10px 14px; border-radius:6px; margin:8px 0; font-size:13px; border:1px solid rgba(255,255,255,0.05);">
@@ -293,16 +325,61 @@ export function renderResults(results) {
     }).join('')}
                 </div>
             </div>
+    `;
 
-            <button class="btn btn-ghost btn-restart" onclick="restartQuiz()">
+    const guestWeakCats = (() => {
+        const map = {};
+        (results.details || []).forEach(d => {
+            const c = d.category || 'Diverse';
+            if (!map[c]) map[c] = { t: 0, ok: 0 };
+            map[c].t++;
+            if (d.isCorrect) map[c].ok++;
+        });
+        return Object.entries(map)
+            .filter(([, v]) => v.t > 0 && (v.ok / v.t) < 0.6)
+            .map(([k]) => k);
+    })();
+    const guestFullName = [
+        state.leadFirstName || localStorage.getItem('quiz_lead_first_name') || '',
+        state.leadLastName || localStorage.getItem('quiz_lead_last_name') || ''
+    ].filter(Boolean).join(' ').trim() || state.studentUsername || 'un elev';
+    const waText = encodeURIComponent(
+        `Bună ziua! Sunt ${guestFullName} și tocmai am finalizat Testul Inițial AcaDe-QUIZ cu scorul ${results.totalPoints}/${results.maxPoints} (${percent}%).` +
+        (guestWeakCats.length > 0 ? ` Capitolele unde am nevoie de ajutor: ${guestWeakCats.join(', ')}.` : '') +
+        ` Aș dori să programăm ședința gratuită de analiză a raportului!`
+    );
+    const guestCtaHtml = isGuestUser ? `
+            <div class="guest-cta-card">
+                <div style="font-size: 18px; font-weight: 800; color: #fff; margin-bottom: 6px;">📅 Vrei un plan personalizat pe baza acestui raport?</div>
+                <p style="font-size: 13.5px; color: #cbd5e1; margin: 0; max-width: 520px; margin-left: auto; margin-right: auto;">
+                    Programează gratuit o scurtă discuție pe WhatsApp pentru a analiza împreună capitolele unde poți câștiga rapid cele mai multe puncte la admitere.
+                </p>
+                <div class="guest-cta-actions">
+                    <a href="https://wa.me/40740842820?text=${waText}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="text-decoration:none; background: linear-gradient(135deg, #10b981, #059669);">
+                        💬 Rezervă Ședința Gratuită pe WhatsApp
+                    </a>
+                    <button type="button" class="btn btn-ghost" onclick="window.print()" style="border: 1px solid rgba(255,255,255,0.2);">
+                        🖨️ Salvează Raportul (PDF)
+                    </button>
+                </div>
+            </div>
+    ` : '';
+
+    html += `
+            ${guestCtaHtml}
+            <button class="btn btn-ghost btn-restart" onclick="${isHomework ? 'backToDashboard()' : 'restartQuiz()'}">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-                Alte Teste
+                ${isHomework ? '🏠 Înapoi la Panou' : 'Alte Teste'}
             </button>
         `;
 
     els.resultsContainer.innerHTML = html;
-    renderMath(els.resultsContainer);
-    animateScore(results.totalCorrect);
+    if (window.AcaDeRenderer) {
+        window.AcaDeRenderer.enhanceContainer(els.resultsContainer);
+    } else {
+        renderMath(els.resultsContainer);
+    }
+    animateScore(isAftExam ? aftGrade : results.totalCorrect);
 }
 
 export function animateScore(target) {
@@ -410,7 +487,8 @@ window.installPWA = function() {
 
 document.addEventListener('DOMContentLoaded', () => {
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-    if (!isStandalone) {
+    const isMobileViewport = window.matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (!isStandalone && isMobileViewport) {
         const banner = document.getElementById('dash-pwa-banner');
         if (banner && localStorage.getItem('pwa_dismissed') !== '1') {
             banner.style.display = 'flex';

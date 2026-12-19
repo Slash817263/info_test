@@ -1,13 +1,8 @@
-exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
+const utils = require('./_utils');
+const { fetchAssignedProgress } = require('./_studentHistory');
 
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS'
-    };
+exports.handler = async function(event, context) {
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
@@ -17,8 +12,8 @@ exports.handler = async function(event, context) {
         return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
     }
 
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Supabase env missing' }) };
@@ -33,60 +28,48 @@ exports.handler = async function(event, context) {
     }
 
     // Verify JWT
-    const authHeader = event.headers.authorization || event.headers.Authorization;
+    const authHeader = (event.headers && (event.headers.authorization || event.headers.Authorization)) || '';
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
         return { statusCode: 401, headers, body: JSON.stringify({ error: 'Token lipsa' }) };
     }
-    const token = authHeader.substring(7);
-    const jwt = require('jsonwebtoken');
-    const utils = require('./_utils');
     const jwtSecret = utils.getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
     if (!jwtSecret) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Eroare server: JWT_SECRET lipsă.' }) };
     }
-    try {
-        const decoded = jwt.verify(token, jwtSecret);
-        if ((decoded.username || '').toLowerCase() !== (student_username || '').toLowerCase()) {
-            return { statusCode: 403, headers, body: JSON.stringify({ error: 'Forbidden: Username mismatch' }) };
-        }
-    } catch(e) {
+    const decoded = utils.parseJwt(event);
+    if (!decoded) {
         return { statusCode: 401, headers, body: JSON.stringify({ error: 'Token invalid sau expirat' }) };
+    }
+    if ((decoded.username || '').toLowerCase() !== (student_username || '').toLowerCase()) {
+        return { statusCode: 403, headers, body: JSON.stringify({ error: 'Forbidden: Username mismatch' }) };
     }
 
     try {
-        const queryUrl = `${supabaseUrl}/rest/v1/results?student_username=ilike.${encodeURIComponent(student_username)}&test_type=eq.progress_${assigned_test_id}&select=*&limit=1`;
-        
-        const response = await fetch(queryUrl, {
-            headers: {
-                'apikey': supabaseKey,
-                'Authorization': `Bearer ${supabaseKey}`
-            }
+        const rows = await fetchAssignedProgress(supabaseUrl, supabaseKey, {
+            studentUsername: student_username,
+            assignedTestId: assigned_test_id
         });
 
-        if (!response.ok) {
-            throw new Error(`Supabase fetch failed`);
-        }
-
-        const data = await response.json();
-        
-        if (data.length > 0) {
+        if (rows.length > 0) {
+            const p = rows[0];
             return {
                 statusCode: 200,
                 headers,
                 body: JSON.stringify({
                     has_progress: true,
-                    answers_json: data[0].answers_json,
-                    current_index: data[0].score, // we stored current_index in score
-                    time_taken_ms: data[0].time_taken_ms
+                    answers_json: p.answers_json,
+                    current_index: p.current_index,
+                    time_taken_ms: p.time_taken_ms,
+                    questions_order: p.questions_order || null
                 })
             };
-        } else {
-            return {
-                statusCode: 200,
-                headers,
-                body: JSON.stringify({ has_progress: false })
-            };
         }
+
+        return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({ has_progress: false })
+        };
     } catch (error) {
         console.error('Error fetching progress:', error);
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Internal Server Error' }) };

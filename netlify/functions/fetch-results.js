@@ -1,4 +1,5 @@
 const utils = require('./_utils');
+const { isMissingRelationOrColumnError } = require('./_studentHistory');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -60,10 +61,14 @@ exports.handler = async function(event, context) {
             if (!data || data.length === 0) {
                 return utils.createErrorResponse(404, 'Rezultatul nu a fost găsit.', headers);
             }
+            const singleRes = {
+                ...data[0],
+                is_discussed: data[0].is_discussed === true || data[0].student_email === 'discussed' || data[0].student_email === 'discutat'
+            };
             return {
                 statusCode: 200,
                 headers,
-                body: JSON.stringify(data[0])
+                body: JSON.stringify(singleRes)
             };
         }
 
@@ -73,30 +78,88 @@ exports.handler = async function(event, context) {
         }
 
         const isSummary = params.summary === 'true' || (!targetUsername && params.full !== 'true');
-        const selectCols = isSummary
-            ? 'id,student_name,student_username,score,total_points,time_taken_ms,blur_count,test_type,created_at,student_email'
-            : '*';
-
-        let url = `${supabaseUrl}/rest/v1/results?test_type=not.in.(category_coverage,lead_diagnostic)&test_type=not.like.progress_*&select=${encodeURIComponent(selectCols)}&order=created_at.desc&limit=2000`;
-        if (targetUsername) {
-            const safeUser = targetUsername.toLowerCase().replace(/[%_]/g, '\\$&');
-            url += `&or=(student_username.ilike.${encodeURIComponent(safeUser)},student_name.ilike.${encodeURIComponent(safeUser)})`;
-        }
-
-        const response = await fetch(url, {
-            headers: {
-                'apikey': supabaseKey,
-                'Authorization': `Bearer ${supabaseKey}`
+        const buildSelectUrl = (mode) => {
+            // mode: 'light' (no details_json — uses precomputed category_stats_json), 'legacy_discussed', 'legacy_basic'
+            let cols = '*';
+            if (isSummary) {
+                if (mode === 'light') {
+                    cols = 'id,student_name,student_username,score,total_points,time_taken_ms,blur_count,test_type,created_at,student_email,is_discussed,category_stats_json,assigned_test_id';
+                } else if (mode === 'legacy_discussed') {
+                    cols = 'id,student_name,student_username,score,total_points,time_taken_ms,blur_count,test_type,created_at,student_email,is_discussed,details_json';
+                } else {
+                    cols = 'id,student_name,student_username,score,total_points,time_taken_ms,blur_count,test_type,created_at,student_email,details_json';
+                }
             }
-        });
+            let qUrl = `${supabaseUrl}/rest/v1/results?test_type=not.in.(category_coverage,lead_diagnostic)&test_type=not.like.progress_*&select=${encodeURIComponent(cols)}&order=created_at.desc`;
+            if (targetUsername) {
+                const safeUser = targetUsername.toLowerCase().replace(/[%_]/g, '\\$&');
+                qUrl += `&or=(student_username.ilike.${encodeURIComponent(safeUser)},student_name.ilike.${encodeURIComponent(safeUser)})`;
+            }
+            return qUrl;
+        };
 
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`Supabase query failed: ${response.status} - ${errorText}`);
+        let data;
+        try {
+            data = await utils.fetchAllSupabaseRows(buildSelectUrl('light'), supabaseKey);
+        } catch (err) {
+            const msg = String(err && err.message ? err.message : err);
+            const statusMatch = msg.match(/Supabase fetch failed:\s*(\d+)/);
+            const errStatus = statusMatch ? Number(statusMatch[1]) : 400;
+            if (isSummary && (isMissingRelationOrColumnError(errStatus, msg) || /category_stats_json|assigned_test_id|is_discussed/i.test(msg))) {
+                try {
+                    data = await utils.fetchAllSupabaseRows(buildSelectUrl('legacy_discussed'), supabaseKey);
+                } catch (err2) {
+                    const msg2 = String(err2 && err2.message ? err2.message : err2);
+                    const statusMatch2 = msg2.match(/Supabase fetch failed:\s*(\d+)/);
+                    const errStatus2 = statusMatch2 ? Number(statusMatch2[1]) : 400;
+                    if (isMissingRelationOrColumnError(errStatus2, msg2) || /is_discussed/i.test(msg2)) {
+                        data = await utils.fetchAllSupabaseRows(buildSelectUrl('legacy_basic'), supabaseKey);
+                    } else {
+                        throw err2;
+                    }
+                }
+            } else {
+                throw err;
+            }
         }
+        let filteredData = data.filter(d => !d.test_type || (!d.test_type.startsWith('progress_') && d.test_type !== 'category_coverage' && d.test_type !== 'lead_diagnostic'));
 
-        const data = await response.json();
-        const filteredData = data.filter(d => !d.test_type || (!d.test_type.startsWith('progress_') && d.test_type !== 'category_coverage' && d.test_type !== 'lead_diagnostic'));
+        if (isSummary) {
+            filteredData = filteredData.map(r => {
+                let catStats = null;
+                if (r.category_stats_json && typeof r.category_stats_json === 'object' && !Array.isArray(r.category_stats_json)) {
+                    catStats = r.category_stats_json;
+                } else {
+                    catStats = {};
+                    let details = r.details_json;
+                    if (typeof details === 'string') {
+                        try { details = JSON.parse(details); } catch (e) { details = []; }
+                    }
+                    if (Array.isArray(details)) {
+                        details.forEach(d => {
+                            if (d && d.category) {
+                                if (!catStats[d.category]) catStats[d.category] = { seen: 0, correct: 0 };
+                                catStats[d.category].seen++;
+                                if (d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.correctAnswer !== undefined && d.studentAnswer === d.correctAnswer)) {
+                                    catStats[d.category].correct++;
+                                }
+                            }
+                        });
+                    }
+                }
+                const { details_json, category_stats_json, ...rest } = r;
+                return {
+                    ...rest,
+                    is_discussed: r.is_discussed === true || r.student_email === 'discussed' || r.student_email === 'discutat',
+                    category_stats: catStats
+                };
+            });
+        } else {
+            filteredData = filteredData.map(r => ({
+                ...r,
+                is_discussed: r.is_discussed === true || r.student_email === 'discussed' || r.student_email === 'discutat'
+            }));
+        }
 
         return {
             statusCode: 200,

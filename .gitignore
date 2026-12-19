@@ -11,11 +11,13 @@ node_modules/
 dist/
 build/
 *.log
+archive/
 
 # Database scripts and sensitive dumps
 db_dump_temp.json
 questions.json
 *.sql
+!supabase/migrations/*.sql
 *.json.bak
 scratch/
 *.pdf

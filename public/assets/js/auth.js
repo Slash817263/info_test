@@ -50,6 +50,16 @@ els.btnPrev.addEventListener('click', goPrev);
 
 // Keyboard shortcuts
 document.addEventListener('keydown', (e) => {
+    // Never fire quiz/practice shortcuts while typing in an input or while any modal is open
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const blockingModals = ['modal-exit', 'modal-assigned-exit', 'modal-pre-submit', 'lightbox-modal', 'lead-start-modal', 'modal-phone'];
+    const anyModalOpen = blockingModals.some(id => {
+        const m = document.getElementById(id);
+        return m && m.style.display && m.style.display !== 'none';
+    });
+    if (anyModalOpen) return;
+
     const isQuizActive = els.screenQuiz && els.screenQuiz.classList.contains('active');
     const practiceScreen = document.getElementById('screen-practice');
     const isPracticeActive = practiceScreen && practiceScreen.classList.contains('active');
@@ -207,11 +217,18 @@ export async function initApp() {
             state.assignedTestId = savedAssignedTestId || null;
             state.blurCount = parseInt(localStorage.getItem('quiz_blur_count') || '0');
             state.currentQuestion = savedCurrentQuestion ? parseInt(savedCurrentQuestion) : 0;
+            try {
+                const savedFlags = localStorage.getItem('quiz_flagged_questions');
+                state.flaggedQuestions = savedFlags ? JSON.parse(savedFlags) : [];
+                if (!Array.isArray(state.flaggedQuestions)) state.flaggedQuestions = [];
+            } catch (e) {
+                state.flaggedQuestions = [];
+            }
 
             // Fetch exactly the questions for the restored test
             const savedIds = JSON.parse(savedQuestionsIds);
             const idsParam = savedIds.join(',');
-            const res = await apiFetch(`/.netlify/functions/fetch-questions?ids=${idsParam}`);
+            const res = await apiFetch(`/.netlify/functions/fetch-questions?ids=${idsParam}&type=${encodeURIComponent(state.testType || 'initial')}`);
             if (res.ok) {
                 const fetchedQs = await res.json();
                 setQuestions(fetchedQs);
@@ -492,7 +509,7 @@ export function generateRadarChartSVG(categories) {
         dataPts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
 
         vertexSvg += `<circle class="radar-point" cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5">
-            <title>${catInfo.name}: ${pct}%</title>
+            <title>${escapeHtml(catInfo.name)}: ${pct}%</title>
         </circle>`;
 
         // Poziție etichetă sigură în afara cercului exterior fără suprapuneri
@@ -511,7 +528,7 @@ export function generateRadarChartSVG(categories) {
 
         labelsSvg += `
             <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${textAnchor}" class="radar-axis-label" dominant-baseline="central">
-                ${catInfo.icon} ${catInfo.name} <tspan dx="4" fill="${pctColor}" font-weight="900" class="radar-pct-label">(${pct}%)</tspan>
+                ${catInfo.icon} ${escapeHtml(catInfo.name)} <tspan dx="4" fill="${pctColor}" font-weight="900" class="radar-pct-label">(${pct}%)</tspan>
             </text>
         `;
     }
@@ -742,17 +759,36 @@ export function renderSituatiaStudent(historyTests) {
 
             const pct = Math.round((ht.score / ht.total_points) * 100) || 0;
             const timeInfo = isAssigned ? '' : ` | Timp: ${formatTime(ht.time_taken_ms)}`;
+            const isAft9 = info.category === 'Academie' && (
+                (Array.isArray(ht.details_json) && ht.details_json.length === 9) ||
+                (Number(ht.total_points) === 100 && Number(ht.score) >= 10 && Number(ht.score) <= 100 && Number(ht.score) % 10 === 0)
+            );
+            let aftGrade = null;
+            if (isAft9) {
+                if (Array.isArray(ht.details_json) && ht.details_json.length === 9) {
+                    const okCount = ht.details_json.filter(d => d && (d.isCorrect === true || d.is_correct === true || d.correct === true)).length;
+                    aftGrade = Math.min(10, okCount + 1);
+                } else {
+                    aftGrade = Math.round(Number(ht.score) / 10);
+                }
+            }
+            const rightScoreHtml = aftGrade !== null
+                ? `<div style="text-align:right; flex-shrink:0;">
+                    <div style="font-weight: 800; color: #34d399; font-size: 16px;">Nota ${aftGrade},00 / 10</div>
+                    <div style="font-weight: 600; color: var(--accent-purple); font-size: 12px;">${pct}%</div>
+                </div>`
+                : `<div style="font-weight: 700; color: var(--accent-purple); font-size: 18px;">${pct}%</div>`;
 
             return `
-                        <div class="option-card" style="margin-bottom: 12px; display:block; padding: 16px;" onclick="toggleHistoryDetails('history-details-${ht.id}')">
-                            <div style="display:flex; justify-content:space-between; align-items:center; cursor: pointer;">
+                        <div class="option-card" style="margin-bottom: 12px; display:block; padding: 16px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; cursor: pointer;" onclick="toggleHistoryDetails('history-details-${ht.id}')">
                                 <div>
-                                    <div style="font-size: 16px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">${info.title} - ${ht.score}/${ht.total_points} puncte</div>
+                                    <div style="font-size: 16px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">${escapeHtml(info.title)} - ${ht.score}/${ht.total_points} puncte</div>
                                     <div style="font-size: 13px; color: var(--text-secondary);">Data: ${new Date(ht.created_at).toLocaleString('ro-RO')}${timeInfo}</div>
                                 </div>
-                                <div style="font-weight: 700; color: var(--accent-purple); font-size: 18px;">${pct}%</div>
+                                ${rightScoreHtml}
                             </div>
-                            <div id="history-details-${ht.id}" style="display:none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle);">
+                            <div id="history-details-${ht.id}" style="display:none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-subtle);" onclick="event.stopPropagation()">
                                 ${generateHistoryDetailsHTML(ht.details_json, ht.id, isIntermediate)}
                             </div>
                         </div>
@@ -766,6 +802,11 @@ export function toggleHistoryDetails(id) {
     if (!el) return;
     if (el.style.display === 'none') {
         el.style.display = 'block';
+        if (window.AcaDeRenderer) {
+            window.AcaDeRenderer.enhanceContainer(el);
+        } else {
+            renderMath(el);
+        }
     } else {
         el.style.display = 'none';
     }
@@ -777,6 +818,7 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
     if (!details || details.length === 0) {
         return '<p style="color:var(--text-muted); font-size:13px;">Nu există detalii salvate.</p>';
     }
+    const R = window.AcaDeRenderer;
     return details.map((d, i) => {
         const isOk = d.isCorrect;
         const badge = isOk ? `<span style="color:var(--accent-green); font-weight:bold; font-size:12px;">✔️ Corect</span>` : `<span style="color:var(--accent-red); font-weight:bold; font-size:12px;">❌ Greșit</span>`;
@@ -784,20 +826,26 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
         const optsHtml = (d.options || []).map((optText, optIdx) => {
             const isStudentChoice = d.studentAnswer === optIdx;
             const isCorrectChoice = d.correctAnswer === optIdx;
-            let color = 'var(--text-secondary)';
-            let weight = 'normal';
-            let marker = '';
-            if (isCorrectChoice) { color = 'var(--accent-green)'; weight = 'bold'; marker = ' (Corect)'; }
-            else if (isStudentChoice && !isOk) { color = 'var(--accent-red)'; weight = 'bold'; marker = ' (Ales de tine)'; }
+            let optClass = '';
+            let tagHtml = '';
+            if (isCorrectChoice) {
+                optClass = 'opt-correct';
+                tagHtml = `<span class="detail-opt-tag tag-correct">${isStudentChoice ? 'Ales de tine (Corect)' : 'Corect'}</span>`;
+            } else if (isStudentChoice && !isOk) {
+                optClass = 'opt-wrong';
+                tagHtml = `<span class="detail-opt-tag tag-wrong">Ales de tine</span>`;
+            }
 
-            return `<div style="color:${color}; font-weight:${weight}; font-size:13px; margin-bottom:4px;">${String.fromCharCode(65 + optIdx)}. ${escapeHtml(optText)} ${marker}</div>`;
+            const optInner = R ? R.renderOptionHtml(optText, d.type, d.subcategory) : escapeHtml(optText);
+            const isCodeOpt = R ? R.isCodeOption(optText, d.type) : false;
+            return `<div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}"><span><strong>${String.fromCharCode(65 + optIdx)}.</strong> ${optInner}</span>${tagHtml}</div>`;
         }).join('');
 
-        const codeHtml = d.code ? `<pre style="background:#0c0d1e; padding:10px; border-radius:4px; font-size:12px; color:#a6accd; margin:8px 0; overflow-x:auto;">${escapeHtml(d.code)}</pre>` : '';
+        const codeHtml = d.code ? `<div class="detail-code">${R ? R.renderCodeBlockHtml(d.code, { subcategory: d.subcategory }) : `<pre style="margin:0; white-space:pre-wrap;">${escapeHtml(d.code)}</pre>`}</div>` : '';
         const hImgs = parseImageUrls(d.image_url);
         const imageHtml = hImgs.length > 0 ? `
             <div class="question-images-container" style="display:flex; flex-direction:column; align-items:center; gap:8px; margin:10px auto; text-align:center;">
-                ${hImgs.map(url => `<img src="${url}" class="question-img-item" style="max-height:160px; border-radius:6px; margin:0 auto;" onclick="openLightbox('${url}')">`).join('')}
+                ${hImgs.map(url => `<img src="${escapeHtml(url)}" class="question-img-item" style="max-height:160px; border-radius:6px; margin:0 auto;" onclick="openLightbox(this.src)">`).join('')}
             </div>` : '';
 
         // Hint only shown for intermediate tests in history
@@ -807,10 +855,12 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
                     <span>💡</span> HINT
                 </button>
                 <div id="hist-hint-${htId}-${i}" style="display:none; margin-top:6px; padding:8px 12px; border-radius:6px; background:rgba(251,191,36,0.06); border-left:3px solid #fbbf24; font-size:13px; color:#cbd5e1; line-height:1.4;">
-                    💡 <em>${escapeHtml(d.hint)}</em>
+                    💡 <em>${R ? R.renderRichTextHtml(d.hint) : escapeHtml(d.hint)}</em>
                 </div>
             </div>
         ` : '';
+
+        const textHtml = R ? R.renderRichTextHtml(d.text) : escapeHtml(d.text);
 
         return `
                     <div style="background:rgba(255,255,255,0.02); border-radius:8px; padding:12px; margin-bottom:12px; border:1px solid ${isOk ? 'rgba(52,211,153,0.2)' : 'rgba(248,113,113,0.2)'};">
@@ -818,7 +868,7 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
                             <span style="font-size:13px; font-weight:bold; color:var(--text-primary);">#${i + 1}</span>
                             ${badge}
                         </div>
-                        <div style="font-size:14px; font-weight:600; color:var(--text-primary); margin-bottom:8px; white-space:pre-wrap;">${escapeHtml(d.text)}</div>
+                        <div style="font-size:14px; font-weight:600; color:var(--text-primary); margin-bottom:8px; white-space:pre-wrap;">${textHtml}</div>
                         ${codeHtml}
                         ${imageHtml}
                         <div style="margin-top:8px;">${optsHtml}</div>
@@ -981,6 +1031,7 @@ export function renderStudentCategoryQuestionsList(details, filter) {
 
         const diffLabel = diffMap[item.difficulty] || item.difficulty || 'Normal';
 
+        const R = window.AcaDeRenderer;
         const optsHtml = (item.options || []).map((optText, optIdx) => {
             const isStudentChoice = item.studentAnswer === optIdx;
             const isCorrectChoice = item.correctAnswer === optIdx;
@@ -997,33 +1048,33 @@ export function renderStudentCategoryQuestionsList(details, filter) {
             }
 
             const optLetter = String.fromCharCode(65 + optIdx);
+            const isCodeOpt = R ? R.isCodeOption(optText, item.type) : false;
+            const optInner = R ? R.renderOptionHtml(optText, item.type, item.subcategory) : escapeHtml(optText);
             return `
-                <div class="detail-opt ${optClass}">
-                    <span><strong>${optLetter}.</strong> ${escapeHtml(optText)}</span>
+                <div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}">
+                    <span><strong>${optLetter}.</strong> ${optInner}</span>
                     ${tagHtml}
                 </div>
             `;
         }).join('');
 
-        const formattedCode = item.code ? String(item.code).replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '    ') : '';
-        const formattedText = item.text ? String(item.text).replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n') : '';
-
-        const codeHtml = formattedCode
-            ? `<div class="detail-code"><pre style="margin:0; font-family: inherit; white-space: pre-wrap; word-break: break-word;">${escapeHtml(formattedCode)}</pre></div>`
+        const codeHtml = item.code
+            ? `<div class="detail-code">${R ? R.renderCodeBlockHtml(item.code, { subcategory: item.subcategory }) : `<pre style="margin:0; font-family: inherit; white-space: pre-wrap; word-break: break-word;">${escapeHtml(item.code)}</pre>`}</div>`
             : '';
 
         const itemImgs = parseImageUrls(item.image_url);
         const imageHtml = itemImgs.length > 0 ? `
             <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; margin:12px auto; text-align:center; width:100%;">
-                ${itemImgs.map(u => `<img src="${u}" style="max-height:220px; max-width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.1); margin:0 auto; display:block; box-shadow:0 4px 12px rgba(0,0,0,0.3); cursor:zoom-in;" onclick="openLightbox('${u}')" title="Click pentru mărire">`).join('')}
+                ${itemImgs.map(u => `<img src="${escapeHtml(u)}" style="max-height:220px; max-width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.1); margin:0 auto; display:block; box-shadow:0 4px 12px rgba(0,0,0,0.3); cursor:zoom-in;" onclick="openLightbox(this.src)" title="Click pentru mărire">`).join('')}
             </div>` : '';
 
         const hintHtml = (item.hint && item.hint.trim()) ? `
             <div style="margin-top: 10px; font-size: 13px; color: var(--text-secondary); background: rgba(251, 191, 36, 0.06); padding: 8px 12px; border-radius: 6px; border-left: 3px solid #fbbf24; line-height: 1.4;">
-                💡 <em>${escapeHtml(item.hint)}</em>
+                💡 <em>${R ? R.renderRichTextHtml(item.hint) : escapeHtml(item.hint)}</em>
             </div>` : '';
 
         const subcatBadge = item.subcategory ? `<span class="detail-subcat-badge">${escapeHtml(item.subcategory)}</span>` : '';
+        const formattedTextHtml = R ? R.renderRichTextHtml(item.text) : escapeHtml(item.text);
 
         return `
             <div class="detail-card ${isOk ? 'correct' : 'wrong'}">
@@ -1035,7 +1086,7 @@ export function renderStudentCategoryQuestionsList(details, filter) {
                     </div>
                     <div class="detail-header-right">${statusBadge}</div>
                 </div>
-                <div style="font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; line-height: 1.5;">${escapeHtml(formattedText)}</div>
+                <div style="font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; line-height: 1.5;">${formattedTextHtml}</div>
                 ${codeHtml}
                 ${imageHtml}
                 <div style="margin-top: 12px;">${optsHtml}</div>
@@ -1047,7 +1098,9 @@ export function renderStudentCategoryQuestionsList(details, filter) {
     container.innerHTML = html;
 
     try {
-        if (typeof renderMath === 'function') {
+        if (window.AcaDeRenderer) {
+            window.AcaDeRenderer.enhanceContainer(container);
+        } else if (typeof renderMath === 'function') {
             renderMath(container);
         }
     } catch (err) {
@@ -1070,6 +1123,7 @@ document.addEventListener('DOMContentLoaded', () => {
 window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
         closeStudentCategoryQuestions();
+        if (typeof window.closePreSubmitModal === 'function') window.closePreSubmitModal();
     }
 });
 

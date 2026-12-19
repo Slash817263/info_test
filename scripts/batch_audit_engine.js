@@ -15,11 +15,11 @@ const path = require('path');
 const BACKUP_PATH = path.resolve(__dirname, '../supabase_questions_backup.json');
 
 const VALID_CATEGORIES = {
-    'Fundamente': ['Citire si afisare date', 'Operatori si expresii', 'Structuri de control', 'Complexitati', 'Pseudocod'],
+    'Fundamente': ['Operatori si expresii', 'Structuri de control', 'Complexitati', 'Pseudocod'],
     'Organizarea Datelor': ['Vectori', 'Matrice', 'Siruri de caractere', 'Structuri de date (struct)'],
     'Subprograme': ['Transmitere prin valoare', 'Transmitere prin referinta', 'Recursivitate'],
     'Backtracking': ['Teorie si aplicare practica'],
-    'Grafuri si Arbori': ['Terminologie grafuri', 'Grafuri orientate', 'Grafuri neorientate', 'Arbori']
+    'Grafuri si Arbori': ['Grafuri orientate', 'Grafuri neorientate', 'Arbori']
 };
 
 function loadQuestions() {

@@ -49,25 +49,23 @@ exports.handler = async function(event, context) {
 
             const presets = await presetsRes.json();
 
-            // 2. Fetch assigned tests statistics
+            // 2. Fetch assigned tests statistics (full pagination avoids PostgREST 1,000-row cap)
             let statsMap = {};
             try {
-                const asRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?select=id,preset_id,status`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                if (asRes.ok) {
-                    const assignedList = await asRes.json();
-                    (assignedList || []).forEach(at => {
-                        if (at.preset_id) {
-                            if (!statsMap[at.preset_id]) {
-                                statsMap[at.preset_id] = { total: 0, completed: 0, pending: 0 };
-                            }
-                            statsMap[at.preset_id].total++;
-                            if (at.status === 'completed') statsMap[at.preset_id].completed++;
-                            else statsMap[at.preset_id].pending++;
+                const assignedList = await utils.fetchAllSupabaseRows(
+                    `${supabaseUrl}/rest/v1/assigned_tests?select=id,preset_id,status`,
+                    supabaseKey
+                );
+                (assignedList || []).forEach(at => {
+                    if (at.preset_id) {
+                        if (!statsMap[at.preset_id]) {
+                            statsMap[at.preset_id] = { total: 0, completed: 0, pending: 0 };
                         }
-                    });
-                }
+                        statsMap[at.preset_id].total++;
+                        if (at.status === 'completed') statsMap[at.preset_id].completed++;
+                        else statsMap[at.preset_id].pending++;
+                    }
+                });
             } catch (e) {
                 console.warn('Could not compute assigned stats:', e);
             }

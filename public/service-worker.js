@@ -1,10 +1,11 @@
-const CACHE_NAME = 'acade-quiz-v14';
+const CACHE_NAME = 'acade-quiz-v18';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/assets/css/style.css',
-  '/assets/js/app.js',
+  '/assets/css/style.css?v=5',
+  '/assets/js/content-renderer.js?v=2',
+  '/assets/js/app.js?v=7',
   '/assets/js/api.js',
   '/assets/js/auth.js',
   '/assets/js/dom.js',
@@ -53,15 +54,56 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  try {
+    const reqUrl = new URL(event.request.url);
+    if (
+      reqUrl.pathname.startsWith('/admin') ||
+      reqUrl.pathname.startsWith('/assets/js/admin') ||
+      reqUrl.pathname.startsWith('/assets/css/admin')
+    ) {
+      return;
+    }
+  } catch (e) {}
+
+  // Cache-First for immutable local vendor assets (KaTeX JS/CSS and .woff2 fonts)
+  if (event.request.url.includes('/assets/vendor/katex/')) {
+    event.respondWith(
+      caches.match(event.request).then(cached => {
+        if (cached) return cached;
+        return fetch(event.request).then(response => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(event.request, responseToCache));
+          }
+          return response;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First with 3.5s timeout so weak mobile connections fall back to cache quickly
   event.respondWith(
-    fetch(event.request)
-      .then(response => {
+    (async () => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      try {
+        const response = await fetch(event.request, { signal: controller.signal });
+        clearTimeout(timeoutId);
         if (response && response.status === 200 && response.type === 'basic') {
           const responseToCache = response.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, responseToCache));
         }
         return response;
-      })
-      .catch(() => caches.match(event.request))
+      } catch (err) {
+        clearTimeout(timeoutId);
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (event.request.mode === 'navigate') {
+          return caches.match('/index.html', { ignoreSearch: true });
+        }
+        throw err;
+      }
+    })()
   );
 });

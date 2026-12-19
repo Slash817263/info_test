@@ -1,47 +1,12 @@
-const fs = require('fs');
-const path = require('path');
 const utils = require('./_utils');
+const { deleteAssignedProgress } = require('./_studentHistory');
 
 let rateLimitCache = {};
 const RATE_LIMIT_MS = 60000;
 const MAX_SUBMITS_PER_MIN = 5;
 
-function getLiveEnv(key, fallback = '') {
-    try {
-        const envCandidates = [
-            path.resolve(__dirname, '../../.env'),
-            path.resolve(__dirname, '../.env'),
-            path.resolve(process.cwd(), '.env')
-        ];
-        for (const p of envCandidates) {
-            if (fs.existsSync(p)) {
-                const content = fs.readFileSync(p, 'utf8');
-                for (const line of content.split('\n')) {
-                    const trimmed = line.trim();
-                    if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
-                        const idx = trimmed.indexOf('=');
-                        const k = trimmed.slice(0, idx).trim();
-                        const v = trimmed.slice(idx + 1).trim();
-                        if (k === key) return v;
-                    }
-                }
-            }
-        }
-    } catch (e) {}
-    return process.env[key] || fallback;
-}
-
 exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-admin-token, X-Admin-Token',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
@@ -52,49 +17,28 @@ exports.handler = async function(event, context) {
     }
 
     const ip = utils.getClientIp(event);
-    const now = Date.now();
-    if (!rateLimitCache[ip]) {
-        rateLimitCache[ip] = { count: 1, first: now };
-    } else {
-        if (now - rateLimitCache[ip].first > RATE_LIMIT_MS) {
-            rateLimitCache[ip] = { count: 1, first: now };
-        } else {
-            rateLimitCache[ip].count++;
-        }
-    }
-
-    if (Object.keys(rateLimitCache).length > 200) {
-        for (const k in rateLimitCache) {
-            if (now - rateLimitCache[k].first > RATE_LIMIT_MS) delete rateLimitCache[k];
-        }
-    }
-
-    if (rateLimitCache[ip].count > MAX_SUBMITS_PER_MIN) {
+    if (!utils.checkRateLimit(rateLimitCache, ip, RATE_LIMIT_MS, MAX_SUBMITS_PER_MIN).allowed) {
         return { statusCode: 429, headers, body: JSON.stringify({ error: 'Prea multe teste trimise. Te rugăm să aștepți.' }) };
     }
 
-    const supabaseUrl = getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
-    const supabaseKey = getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Supabase environment variables are missing.' }) };
     }
 
     // Verify JWT
-    const authHeader = event.headers.authorization || event.headers.Authorization;
+    const authHeader = (event.headers && (event.headers.authorization || event.headers.Authorization)) || '';
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
         return { statusCode: 401, headers, body: JSON.stringify({ error: 'Token lipsa' }) };
     }
-    const token = authHeader.substring(7);
-    const jwt = require('jsonwebtoken');
-    const jwtSecret = getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
+    const jwtSecret = utils.getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
     if (!jwtSecret) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Configurare server incompletă (JWT_SECRET lipsă)' }) };
     }
-    let decoded;
-    try {
-        decoded = jwt.verify(token, jwtSecret);
-    } catch(e) {
+    const decoded = utils.parseJwt(event);
+    if (!decoded) {
         return { statusCode: 401, headers, body: JSON.stringify({ error: 'Token invalid sau expirat' }) };
     }
 
@@ -174,7 +118,7 @@ exports.handler = async function(event, context) {
         }
 
         const { isStudentSubscriptionActive } = require('./_utils.js');
-        const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, student_username);
+        const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, student_username, decoded.hashPrefix || null);
         if (!isActive) {
             return {
                 statusCode: 403,
@@ -183,20 +127,45 @@ exports.handler = async function(event, context) {
             };
         }
 
-        // Prevent duplicate submissions for assigned tests
-        if (isAssigned && assigned_test_id) {
-            const checkRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}&select=status`, {
+        // Assigned homework: the assignment must exist, belong to THIS student, still be pending,
+        // and the submitted question set must exactly match the one assigned by the teacher.
+        if (isAssigned) {
+            if (!assigned_test_id || typeof assigned_test_id !== 'string' || !uuidRegex.test(assigned_test_id)) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Tema trimisă nu are un identificator valid.' }) };
+            }
+            const checkRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}&select=id,student_username,status,questions_ids`, {
                 headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
             });
-            if (checkRes.ok) {
-                const checkData = await checkRes.json();
-                if (checkData.length > 0 && checkData[0].status === 'completed') {
-                    return {
-                        statusCode: 400,
-                        headers,
-                        body: JSON.stringify({ error: 'Această temă a fost deja finalizată și trimisă.' })
-                    };
-                }
+            if (!checkRes.ok) {
+                throw new Error(`Failed to verify assigned test: ${checkRes.status}`);
+            }
+            const checkData = await checkRes.json();
+            const assignedRow = checkData[0];
+            if (!assignedRow) {
+                return { statusCode: 404, headers, body: JSON.stringify({ error: 'Tema nu mai există. Reîncarcă pagina.' }) };
+            }
+            if ((assignedRow.student_username || '').trim().toLowerCase() !== (decoded.username || '').trim().toLowerCase()) {
+                return { statusCode: 403, headers, body: JSON.stringify({ error: 'Această temă nu îți aparține.' }) };
+            }
+            if (assignedRow.status === 'completed') {
+                return {
+                    statusCode: 400,
+                    headers,
+                    body: JSON.stringify({ error: 'Această temă a fost deja finalizată și trimisă.' })
+                };
+            }
+            let assignedIds = assignedRow.questions_ids;
+            if (typeof assignedIds === 'string') {
+                try { assignedIds = JSON.parse(assignedIds); } catch (e) { assignedIds = []; }
+            }
+            const assignedSet = new Set((Array.isArray(assignedIds) ? assignedIds : []).map(Number));
+            const sameSet = assignedSet.size === question_ids.length && question_ids.every(id => assignedSet.has(Number(id)));
+            if (!sameSet) {
+                return {
+                    statusCode: 409,
+                    headers,
+                    body: JSON.stringify({ error: 'Tema a fost modificată de profesor între timp. Reîncarcă pagina și reia tema.' })
+                };
             }
         }
 
@@ -217,6 +186,11 @@ exports.handler = async function(event, context) {
         const questionsMap = {};
         fetchedQuestions.forEach(q => questionsMap[q.id] = q);
 
+        // Every submitted ID must correspond to a real question (no padding with non-existent IDs).
+        if (fetchedQuestions.length !== question_ids.length) {
+            return { statusCode: 400, headers, body: JSON.stringify({ error: 'Setul de întrebări conține ID-uri inexistente.' }) };
+        }
+
         const pointsMap = { easy: 1, medium: 2, hard: 3 };
         let serverScore = 0;
         let serverMaxPoints = 100;
@@ -226,7 +200,8 @@ exports.handler = async function(event, context) {
         let dinOficiu = 0;
         let ptsPerQuestion = 0;
 
-        if ((exam_type === 'Academie' || test_type === 'Academie') && totalQuestions === 9) {
+        const isAcademieExam = String(exam_type || '').toLowerCase() === 'academie' || String(test_type || '').toLowerCase().includes('academie');
+        if (isAcademieExam && totalQuestions === 9) {
             dinOficiu = 10;
             ptsPerQuestion = 10;
         } else {
@@ -239,6 +214,7 @@ exports.handler = async function(event, context) {
         let earnedXp = 0;
         const serverDetails = [];
         const difficultyStats = { easy: {c:0, t:0}, medium: {c:0, t:0}, hard: {c:0, t:0} };
+        const categoryStatsJson = {};
 
         const finalExamType = exam_type || (test_type === 'initial' ? 'Initial' : 'Diverse');
         let finalTestType = 'initial';
@@ -250,6 +226,41 @@ exports.handler = async function(event, context) {
             finalTestType = `intermediar:${finalExamType}`;
         } else {
             finalTestType = 'initial';
+        }
+
+        // Live (non-homework) exams: enforce the exact shape produced by fetch-questions so a client
+        // cannot shrink the test to a few hand-picked questions (e.g. 1 question => grade 10).
+        if (!isAssigned) {
+            const examTag = finalTestType === 'initial' ? 'Initial' : (finalTestType.split(':')[1] || '');
+            let expectedLength;
+            if (finalTestType === 'initial') {
+                let initialPool = 30;
+                try {
+                    const countRes = await fetch(`${supabaseUrl}/rest/v1/questions?select=id&exam_type=ilike.*Initial*`, {
+                        method: 'HEAD',
+                        headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Prefer': 'count=exact' }
+                    });
+                    const range = countRes.headers && countRes.headers.get ? countRes.headers.get('content-range') : '';
+                    const total = range && range.includes('/') ? parseInt(range.split('/')[1], 10) : NaN;
+                    if (!isNaN(total) && total > 0) initialPool = total;
+                } catch (e) {
+                    console.warn('[save-result] Initial pool count fallback:', e);
+                }
+                expectedLength = Math.min(30, initialPool);
+            } else if (finalTestType === 'intermediar:Academie') {
+                expectedLength = 9;
+            } else {
+                expectedLength = 10;
+            }
+
+            if (question_ids.length !== expectedLength) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: `Testul trebuie să conțină exact ${expectedLength} întrebări.` }) };
+            }
+
+            const needsTag = examTag && examTag !== 'Diverse' && examTag !== 'Zilnic';
+            if (needsTag && !fetchedQuestions.every(q => String(q.exam_type || '').includes(examTag))) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Setul de întrebări nu corespunde tipului de examen.' }) };
+            }
         }
 
         if (finalTestType === 'intermediar:Zilnic') {
@@ -302,6 +313,13 @@ exports.handler = async function(event, context) {
                 try { opts = JSON.parse(opts); } catch(e) {}
             }
 
+            const catKey = q.category || 'Diverse';
+            if (!categoryStatsJson[catKey]) categoryStatsJson[catKey] = { seen: 0, correct: 0 };
+            categoryStatsJson[catKey].seen += 1;
+            if (isCorrect) {
+                categoryStatsJson[catKey].correct += 1;
+            }
+
             serverDetails.push({
                 number: i + 1,
                 id: q.id,
@@ -316,7 +334,7 @@ exports.handler = async function(event, context) {
                 studentAnswer: studentAns,
                 correctAnswer: q.correct_index,
                 options: opts,
-                hint: isIntermediate ? (q.hint || q.explanation || null) : null,
+                hint: (isIntermediate || isAssigned) ? (q.hint || q.explanation || null) : null,
                 assigned_test_id: isAssigned ? assigned_test_id : null
             });
         }
@@ -330,12 +348,38 @@ exports.handler = async function(event, context) {
             total_points: serverMaxPoints,
             time_taken_ms: (isAssigned || finalTestType === 'tema') ? 0 : time_taken_ms,
             test_type: finalTestType,
-            blur_count: (isAssigned || finalTestType === 'tema') ? 0 : (blur_count !== undefined ? blur_count : 0),
+            blur_count: (isAssigned || finalTestType === 'tema') ? 0 : Math.max(0, Math.min(1000, parseInt(blur_count, 10) || 0)),
             answers_json: answers_json,
-            details_json: serverDetails
+            details_json: serverDetails,
+            category_stats_json: categoryStatsJson,
+            assigned_test_id: isAssigned ? assigned_test_id : null
         };
 
-        const response = await fetch(`${supabaseUrl}/rest/v1/results`, {
+        // Atomically claim the homework (pending -> completed) BEFORE inserting the result, so two
+        // concurrent submissions (double-click / retry) can never both be recorded.
+        let claimedAssignment = false;
+        if (isAssigned) {
+            const claimRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}&status=neq.completed`, {
+                method: 'PATCH',
+                headers: {
+                    'apikey': supabaseKey,
+                    'Authorization': `Bearer ${supabaseKey}`,
+                    'Content-Type': 'application/json',
+                    'Prefer': 'return=representation'
+                },
+                body: JSON.stringify({ status: 'completed' })
+            });
+            if (!claimRes.ok) {
+                throw new Error(`Failed to claim assigned test: ${claimRes.status} - ${await claimRes.text()}`);
+            }
+            const claimed = await claimRes.json();
+            if (!Array.isArray(claimed) || claimed.length === 0) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Această temă a fost deja finalizată și trimisă.' }) };
+            }
+            claimedAssignment = true;
+        }
+
+        let response = await fetch(`${supabaseUrl}/rest/v1/results`, {
             method: 'POST',
             headers: {
                 'apikey': supabaseKey,
@@ -347,7 +391,41 @@ exports.handler = async function(event, context) {
         });
 
         if (!response.ok) {
+            const firstErr = await response.text();
+            if (/category_stats_json|assigned_test_id|column/i.test(firstErr)) {
+                const { category_stats_json, assigned_test_id: _aid, ...legacyInsertData } = insertData;
+                response = await fetch(`${supabaseUrl}/rest/v1/results`, {
+                    method: 'POST',
+                    headers: {
+                        'apikey': supabaseKey,
+                        'Authorization': `Bearer ${supabaseKey}`,
+                        'Content-Type': 'application/json',
+                        'Prefer': 'return=representation'
+                    },
+                    body: JSON.stringify(legacyInsertData)
+                });
+            } else {
+                if (claimedAssignment) {
+                    await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}`, {
+                        method: 'PATCH',
+                        headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+                        body: JSON.stringify({ status: 'pending' })
+                    }).catch(e => console.error('[save-result] Rollback of assigned test claim failed:', e));
+                }
+                throw new Error(`Supabase insert failed: ${response.status} - ${firstErr}`);
+            }
+        }
+
+        if (!response.ok) {
             const errorText = await response.text();
+            if (claimedAssignment) {
+                // Roll back the claim so the student can resubmit.
+                await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}`, {
+                    method: 'PATCH',
+                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+                    body: JSON.stringify({ status: 'pending' })
+                }).catch(e => console.error('[save-result] Rollback of assigned test claim failed:', e));
+            }
             throw new Error(`Supabase insert failed: ${response.status} - ${errorText}`);
         }
 
@@ -373,8 +451,8 @@ exports.handler = async function(event, context) {
                 await emailHandler({
                     httpMethod: 'POST',
                     headers: { 
-                        origin: corsOrigin,
-                        'x-internal-secret': getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET || '')
+                        origin: headers['Access-Control-Allow-Origin'],
+                        'x-internal-secret': utils.getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET || '')
                     },
                     body: JSON.stringify({
                         student_name: student_username,
@@ -382,7 +460,7 @@ exports.handler = async function(event, context) {
                         score: serverScore,
                         total_points: serverMaxPoints,
                         time_taken_ms: time_taken_ms,
-                        blur_count: blur_count,
+                        blur_count: insertData.blur_count,
                         details: serverDetails,
                         stats: difficultyStats
                     })
@@ -393,30 +471,10 @@ exports.handler = async function(event, context) {
             }
         }
 
-        // If this result is from an assigned test, mark it as completed and clean up progress
-        if (assigned_test_id && typeof assigned_test_id === 'string' && uuidRegex.test(assigned_test_id)) {
-            const updateRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?id=eq.${assigned_test_id}`, {
-                method: 'PATCH',
-                headers: {
-                    'apikey': supabaseKey,
-                    'Authorization': `Bearer ${supabaseKey}`,
-                    'Content-Type': 'application/json',
-                    'Prefer': 'return=minimal'
-                },
-                body: JSON.stringify({ status: 'completed' })
-            });
-            if (!updateRes.ok) {
-                console.error("Failed to update assigned test status", await updateRes.text());
-            }
-
-            // Clean up temporary intermediate progress row for this assigned test
-            await fetch(`${supabaseUrl}/rest/v1/results?test_type=eq.progress_${assigned_test_id}`, {
-                method: 'DELETE',
-                headers: {
-                    'apikey': supabaseKey,
-                    'Authorization': `Bearer ${supabaseKey}`
-                }
-            }).catch(e => console.error("Error cleaning progress row:", e));
+        // Assigned test already marked completed atomically above; just clean up temporary progress.
+        if (claimedAssignment) {
+            // Clean up temporary intermediate progress row for this assigned test (both normalized & legacy)
+            await deleteAssignedProgress(supabaseUrl, supabaseKey, { assignedTestId: assigned_test_id });
         }
 
         const clientDetails = serverDetails;
@@ -431,6 +489,7 @@ exports.handler = async function(event, context) {
                 evaluatedDetails: clientDetails,
                 score: serverScore,
                 totalPoints: serverMaxPoints,
+                earned_xp: earnedXp,
                 stats: difficultyStats
             })
         };

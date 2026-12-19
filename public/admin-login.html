@@ -101,6 +101,7 @@
             try {
                 const res = await fetch('/.netlify/functions/admin-login', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ password: pass })
                 });
@@ -109,7 +110,7 @@
                     btn.innerText = 'Succes! Redirecționare...';
                     window.location.href = '/admin.html';
                 } else {
-                    const data = await res.json();
+                    const data = await res.json().catch(() => ({}));
                     errorMsg.innerText = data.error || 'Parolă incorectă!';
                     errorMsg.style.display = 'block';
                     btn.disabled = false;

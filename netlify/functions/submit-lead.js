@@ -1,65 +1,18 @@
-const fs = require('fs');
-const path = require('path');
 const utils = require('./_utils');
 
 let rateLimitCache = {};
 const RATE_LIMIT_MS = 60000;
 const MAX_REQUESTS_PER_MIN = 10;
 
-function getLiveEnv(key, fallback = '') {
-    try {
-        const envCandidates = [
-            path.resolve(__dirname, '../../.env'),
-            path.resolve(__dirname, '../.env'),
-            path.resolve(process.cwd(), '.env')
-        ];
-        for (const p of envCandidates) {
-            if (fs.existsSync(p)) {
-                const content = fs.readFileSync(p, 'utf8');
-                for (const line of content.split('\n')) {
-                    const trimmed = line.trim();
-                    if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
-                        const idx = trimmed.indexOf('=');
-                        const k = trimmed.slice(0, idx).trim();
-                        const v = trimmed.slice(idx + 1).trim();
-                        if (k === key) return v;
-                    }
-                }
-            }
-        }
-    } catch (e) {}
-    return process.env[key] || fallback;
-}
-
 exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
     }
 
     const ip = utils.getClientIp(event);
-    const now = Date.now();
-    if (!rateLimitCache[ip]) {
-        rateLimitCache[ip] = { count: 1, first: now };
-    } else {
-        if (now - rateLimitCache[ip].first > RATE_LIMIT_MS) {
-            rateLimitCache[ip] = { count: 1, first: now };
-        } else {
-            rateLimitCache[ip].count++;
-        }
-    }
-
-    if (rateLimitCache[ip].count > MAX_REQUESTS_PER_MIN) {
+    if (!utils.checkRateLimit(rateLimitCache, ip, RATE_LIMIT_MS, MAX_REQUESTS_PER_MIN).allowed) {
         return { statusCode: 429, headers, body: JSON.stringify({ error: 'Ai trimis prea multe cereri. Te rugăm să aștepți un minut.' }) };
     }
 
@@ -67,8 +20,8 @@ exports.handler = async function(event, context) {
         return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
     }
 
-    const supabaseUrl = getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
-    const supabaseKey = getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return { statusCode: 500, headers, body: JSON.stringify({ error: 'Supabase credentials missing.' }) };
@@ -126,7 +79,7 @@ exports.handler = async function(event, context) {
             };
         }
 
-        if (!Array.isArray(answers_json) || !Array.isArray(question_ids) || answers_json.length !== question_ids.length) {
+        if (!Array.isArray(answers_json) || !Array.isArray(question_ids) || question_ids.length === 0 || question_ids.length > 30 || answers_json.length !== question_ids.length) {
             return {
                 statusCode: 400,
                 headers,
@@ -134,9 +87,26 @@ exports.handler = async function(event, context) {
             };
         }
 
-        // Fetch questions from Supabase for server-side grading
-        const idsParam = question_ids.join(',');
-        const qRes = await fetch(`${supabaseUrl}/rest/v1/questions?id=in.(${idsParam})&select=id,text,code,options_json,correct_index,difficulty,category,subcategory,image_url,hint`, {
+        const sanitizedIds = question_ids.map(id => String(id).trim());
+        if (!sanitizedIds.every(id => /^\d+$/.test(id))) {
+            return {
+                statusCode: 400,
+                headers,
+                body: JSON.stringify({ error: 'Lista de întrebări conține ID-uri invalide.' })
+            };
+        }
+        const uniqueIds = Array.from(new Set(sanitizedIds));
+        if (uniqueIds.length !== sanitizedIds.length) {
+            return {
+                statusCode: 400,
+                headers,
+                body: JSON.stringify({ error: 'Lista de întrebări conține ID-uri duplicate.' })
+            };
+        }
+
+        // Fetch strictly Initial questions from Supabase for server-side grading (prevents answer-key oracle abuse)
+        const idsParam = uniqueIds.join(',');
+        const qRes = await fetch(`${supabaseUrl}/rest/v1/questions?id=in.(${idsParam})&exam_type=ilike.*Initial*&select=id,text,code,options_json,correct_index,difficulty,category,subcategory,image_url,hint`, {
             headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
         });
 
@@ -145,12 +115,41 @@ exports.handler = async function(event, context) {
         }
 
         const questionsDb = await qRes.json();
+        if (!Array.isArray(questionsDb) || questionsDb.length !== uniqueIds.length) {
+            return {
+                statusCode: 400,
+                headers,
+                body: JSON.stringify({ error: 'Setul de întrebări nu aparține testului inițial.' })
+            };
+        }
+        // The public diagnostic must contain the full Initial set (min(30, pool)), otherwise a visitor
+        // could submit a single known question and get an inflated score that later becomes an official result.
+        let initialPool = 30;
+        try {
+            const countRes = await fetch(`${supabaseUrl}/rest/v1/questions?select=id&exam_type=ilike.*Initial*`, {
+                method: 'HEAD',
+                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}`, 'Prefer': 'count=exact' }
+            });
+            const range = countRes.headers && countRes.headers.get ? countRes.headers.get('content-range') : '';
+            const total = range && range.includes('/') ? parseInt(range.split('/')[1], 10) : NaN;
+            if (!isNaN(total) && total > 0) initialPool = total;
+        } catch (e) {
+            console.warn('[submit-lead] Initial pool count fallback:', e);
+        }
+        if (uniqueIds.length !== Math.min(30, initialPool)) {
+            return {
+                statusCode: 400,
+                headers,
+                body: JSON.stringify({ error: 'Testul inițial trebuie trimis complet.' })
+            };
+        }
+
         const qMap = new Map();
         questionsDb.forEach(q => qMap.set(Number(q.id), q));
 
         let score = 0;
         let totalPoints = 100;
-        const ptsPerQuestion = 10 / 3;
+        const ptsPerQuestion = uniqueIds.length > 0 ? (100 / uniqueIds.length) : 0;
         const stats = {
             easy: { c: 0, t: 0 },
             medium: { c: 0, t: 0 },
@@ -194,7 +193,7 @@ exports.handler = async function(event, context) {
             };
         }).filter(Boolean);
 
-        score = Math.round(score);
+        score = Math.min(100, Math.max(0, Math.round(score)));
         const timeNum = Number(time_taken_ms) || 0;
         const blurNum = Number(blur_count) || 0;
 
@@ -234,8 +233,8 @@ exports.handler = async function(event, context) {
             const emailResponse = await emailHandler({
                 httpMethod: 'POST',
                 headers: { 
-                    origin: corsOrigin,
-                    'x-internal-secret': getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET || '')
+                    origin: headers['Access-Control-Allow-Origin'],
+                    'x-internal-secret': utils.getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET || '')
                 },
                 body: JSON.stringify({
                     student_name: fullName,

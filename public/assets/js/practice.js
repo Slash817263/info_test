@@ -188,13 +188,18 @@ export function renderPracticeQuestion() {
 
     document.getElementById('practice-question-number').textContent = String(practiceState.solvedCount + 1).padStart(2, '0');
 
-    // Progress Bar
+    // Progress Bar & percent badge
     const progPercent = practiceState.totalOriginal > 0 ? Math.min(100, Math.round((practiceState.solvedCount / practiceState.totalOriginal) * 100)) : 0;
     const progBar = document.getElementById('practice-progress-bar');
     if (progBar) progBar.style.width = `${progPercent}%`;
+    const progPctBadge = document.getElementById('practice-percent-badge');
+    if (progPctBadge) progPctBadge.textContent = `${progPercent}%`;
 
-    // Question content
-    document.getElementById('practice-question-text').textContent = cleanSymbols(q.text);
+    const R = window.AcaDeRenderer;
+    const practiceTextEl = document.getElementById('practice-question-text');
+    if (practiceTextEl) {
+        practiceTextEl.innerHTML = R ? R.renderRichTextHtml(q.text) : escapeHtml(cleanSymbols(q.text));
+    }
 
     // Images
     const qImages = parseImageUrls(q.image_url);
@@ -203,7 +208,7 @@ export function renderPracticeQuestion() {
         if (qImages.length > 0) {
             imgContainer.style.display = 'flex';
             imgContainer.innerHTML = qImages.map((url, i) => `
-                <img src="${url}" class="question-img-item" alt="Imagine întrebare ${i + 1}" onclick="openLightbox('${url}')">
+                <img src="${escapeHtml(url)}" class="question-img-item" alt="Imagine întrebare ${i + 1}" onclick="openLightbox(this.src)">
             `).join('');
         } else {
             imgContainer.style.display = 'none';
@@ -216,23 +221,21 @@ export function renderPracticeQuestion() {
     const codeContent = document.getElementById('practice-code-content');
     if (q.code) {
         codeWrapper.style.display = 'block';
-        const isPseudocode = q.subcategory === 'Pseudocod' || (q.code && (q.code.includes('←') || q.code.includes('citește') || q.code.includes('scrie') || q.code.includes('<-')));
+        const isPseudocode = R ? R.isPseudocode(q.code, q.subcategory) : (q.subcategory === 'Pseudocod' || (q.code && (q.code.includes('←') || q.code.includes('citește') || q.code.includes('scrie') || q.code.includes('<-'))));
         const codeLabel = codeWrapper.querySelector('.code-label');
         if (codeLabel) {
             codeLabel.textContent = isPseudocode ? 'Pseudocod' : 'C++';
         }
-        const cleanCode = cleanSymbols(q.code);
-        const codeHtml = escapeHtml(cleanCode).replace(
-            /_{4,}/g,
-            '<span class="code-blank">________</span>'
-        );
-        const langClass = isPseudocode ? 'language-none' : 'language-cpp';
-        codeContent.innerHTML = `<pre class="${langClass}" style="background:transparent; margin:0; padding:0;"><code class="${langClass}">${codeHtml}</code></pre>`;
-        if (!isPseudocode && window.Prism) {
-            setTimeout(() => {
-                const codeEl = codeContent.querySelector('code');
-                if (codeEl && window.Prism) window.Prism.highlightElement(codeEl);
-            }, 0);
+        if (R) {
+            codeContent.innerHTML = R.renderCodeBlockHtml(q.code, { subcategory: q.subcategory, highlightBlanks: true });
+        } else {
+            const cleanCode = cleanSymbols(q.code);
+            const codeHtml = escapeHtml(cleanCode).replace(
+                /_{4,}/g,
+                '<span class="code-blank">________</span>'
+            );
+            const langClass = isPseudocode ? 'language-none' : 'language-cpp';
+            codeContent.innerHTML = `<pre class="${langClass}" style="background:transparent; margin:0; padding:0;"><code class="${langClass}">${codeHtml}</code></pre>`;
         }
 
         // Reset scroll position and collapse on new question
@@ -261,15 +264,21 @@ export function renderPracticeQuestion() {
     const optionsContainer = document.getElementById('practice-options-container');
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     optionsContainer.innerHTML = (q.options || []).map((opt, idx) => {
-        const isCodeOption = (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';')))) ? ' code-option' : '';
+        const isCodeOpt = R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';'))));
+        const isCodeOption = isCodeOpt ? ' code-option' : '';
+        const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
         return `
         <div class="option-card practice-option" data-index="${idx}" onclick="selectPracticeOption(${idx})" role="button" tabindex="0" aria-label="Opțiunea ${letters[idx]}">
             <div class="option-letter">${letters[idx]}</div>
-            <div class="option-text${isCodeOption}">${escapeHtml(opt)}</div>
+            <div class="option-text${isCodeOption}">${optInner}</div>
         </div>`;
     }).join('');
-    renderMath(document.getElementById('practice-question-text'));
-    renderMath(optionsContainer);
+    if (R) {
+        R.enhanceContainer(document.getElementById('screen-practice'));
+    } else {
+        renderMath(document.getElementById('practice-question-text'));
+        renderMath(optionsContainer);
+    }
 
     // Reset feedback
     document.getElementById('practice-feedback-box').style.display = 'none';
@@ -395,6 +404,8 @@ export async function checkPracticeAnswer() {
                 practiceState.correctQuestionsInSession.add(q.id);
             }
             practiceState.solvedCount++;
+            // A question answered correctly after an earlier miss is no longer "wrong" in this session.
+            if (practiceState.wrongAnswersInSession) practiceState.wrongAnswersInSession.delete(q.id);
         } else {
             reappearNotice.style.display = 'flex';
             practiceState.firstAttemptSet.delete(q.id);
@@ -403,8 +414,15 @@ export async function checkPracticeAnswer() {
         }
 
         if (result.hint && result.hint.trim() !== '') {
-            hintText.textContent = result.hint.trim();
-            hintBox.style.display = 'block';
+            if (window.AcaDeRenderer) {
+                hintText.innerHTML = window.AcaDeRenderer.renderRichTextHtml(result.hint.trim());
+                hintBox.style.display = 'block';
+                window.AcaDeRenderer.enhanceContainer(hintBox);
+            } else {
+                hintText.textContent = result.hint.trim();
+                hintBox.style.display = 'block';
+                renderMath(hintBox);
+            }
         } else {
             hintBox.style.display = 'none';
         }
@@ -441,32 +459,9 @@ window.nextPracticeQuestion = nextPracticeQuestion;
 
 export async function finishPracticeSession() {
     const user = state.studentUsername || localStorage.getItem('active_student_username');
-    const token = localStorage.getItem('active_student_token') || '';
-    const wrongArr = practiceState.wrongAnswersInSession ? 
-        Array.from(practiceState.wrongAnswersInSession.entries()).map(([qId, sIdx]) => ({
-            id: qId,
-            studentAnswer: sIdx
-        })) : [];
-
-    if ((practiceState.masteredInSession.size > 0 || wrongArr.length > 0) && user) {
-        try {
-            await fetch('/.netlify/functions/manage-practice', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + token
-                },
-                body: JSON.stringify({
-                    action: 'sync_coverage',
-                    student_username: user,
-                    newly_mastered_ids: Array.from(practiceState.masteredInSession),
-                    wrong_answers: wrongArr
-                })
-            });
-        } catch (e) {
-            console.error('Error syncing coverage:', e);
-        }
-    }
+    // NOTE: every answer is already persisted server-side in real time by `check_answer`.
+    // We intentionally no longer send `sync_coverage` here: it re-inserted questions that were
+    // later answered correctly back into the student's "wrong" list.
 
     showScreen('results');
     const resultsContainer = document.getElementById('results-container');
@@ -493,7 +488,7 @@ export async function finishPracticeSession() {
                 ✨ Ai parcurs toate întrebările sesiunii și ai consolidat noțiunile greșite!
             </p>
             <p style="font-size: 13px; color: var(--text-secondary); margin: 0;">
-                Progresul tău de acoperire a materiei și punctele XP au fost salvate în cont.
+                Progresul tău de acoperire a materiei a fost salvat în cont.
             </p>
         </div>
 
@@ -513,52 +508,36 @@ window.finishPracticeSession = finishPracticeSession;
 
 export async function exitPracticeSession() {
     const user = state.studentUsername || localStorage.getItem('active_student_username');
-    const token = localStorage.getItem('active_student_token') || '';
-    const wrongArr = practiceState.wrongAnswersInSession ? 
-        Array.from(practiceState.wrongAnswersInSession.entries()).map(([qId, sIdx]) => ({
-            id: qId,
-            studentAnswer: sIdx
-        })) : [];
-
-    // Sync any newly mastered questions and wrong answers in the background
-    if ((practiceState.masteredInSession.size > 0 || wrongArr.length > 0) && user) {
-        try {
-            await fetch('/.netlify/functions/manage-practice', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': 'Bearer ' + token
-                },
-                body: JSON.stringify({
-                    action: 'sync_coverage',
-                    student_username: user,
-                    newly_mastered_ids: Array.from(practiceState.masteredInSession),
-                    wrong_answers: wrongArr
-                })
-            });
-        } catch (e) {
-            console.error('Error syncing coverage on exit:', e);
-        }
-    }
-
+    // Answers are persisted in real time by `check_answer`; no end-of-session sync needed.
     showDashboard();
     loadPracticeCoverage(user);
 }
 window.exitPracticeSession = exitPracticeSession;
 
-// Dynamic Mouse-Following Gradient Border Glow
+// Dynamic Mouse-Following Gradient Border Glow (throttled via requestAnimationFrame)
 export function initDynamicBorderGlow() {
+    let rafPending = false;
+    let lastX = 0;
+    let lastY = 0;
     document.addEventListener('mousemove', (e) => {
-        const cards = document.querySelectorAll('.glow-card, .dash-cat-btn, .practice-cat-item, .stat-card, .glass-card, .welcome-container');
-        cards.forEach(card => {
-            const rect = card.getBoundingClientRect();
-            if (e.clientX >= rect.left - 60 && e.clientX <= rect.right + 60 &&
-                e.clientY >= rect.top - 60 && e.clientY <= rect.bottom + 60) {
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
-                card.style.setProperty('--mouse-x', `${x}px`);
-                card.style.setProperty('--mouse-y', `${y}px`);
-            }
+        lastX = e.clientX;
+        lastY = e.clientY;
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+            rafPending = false;
+            const cards = document.querySelectorAll('.glow-card, .dash-cat-btn');
+            cards.forEach(card => {
+                if (card.offsetParent === null) return;
+                const rect = card.getBoundingClientRect();
+                if (lastX >= rect.left - 60 && lastX <= rect.right + 60 &&
+                    lastY >= rect.top - 60 && lastY <= rect.bottom + 60) {
+                    const x = lastX - rect.left;
+                    const y = lastY - rect.top;
+                    card.style.setProperty('--mouse-x', `${x}px`);
+                    card.style.setProperty('--mouse-y', `${y}px`);
+                }
+            });
         });
-    });
+    }, { passive: true });
 }

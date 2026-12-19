@@ -391,7 +391,7 @@ async function runFullTudorTest() {
         console.log('    ⏳ Pornire sesiune practică...');
         const practiceSessionStarted = await page.evaluate(async () => {
             if (window.startPracticeSession) {
-                await window.startPracticeSession('Fundamente', 'Citire si afisare date');
+                await window.startPracticeSession('Fundamente', 'Operatori si expresii');
                 const pScr = document.getElementById('screen-practice');
                 return pScr && pScr.classList.contains('active');
             }
@@ -399,7 +399,7 @@ async function runFullTudorTest() {
         });
 
         if (practiceSessionStarted) {
-            pass('Pornire sesiune exercițiu pe subcategorie (Citire si afisare date)');
+            pass('Pornire sesiune exercițiu pe subcategorie (Operatori si expresii)');
             await sleep(1200);
 
             // Select an answer in practice

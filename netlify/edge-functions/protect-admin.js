@@ -1,3 +1,16 @@
+function constantTimeEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    const enc = new TextEncoder();
+    const bufA = enc.encode(a);
+    const bufB = enc.encode(b);
+    if (bufA.length !== bufB.length) return false;
+    let diff = 0;
+    for (let i = 0; i < bufA.length; i++) {
+        diff |= bufA[i] ^ bufB[i];
+    }
+    return diff === 0;
+}
+
 async function verifyJwt(token, secret) {
     try {
         const [headerB64, payloadB64, sigB64] = token.split('.');
@@ -26,7 +39,8 @@ async function verifyJwt(token, secret) {
         if (!valid) return false;
         
         const payload = JSON.parse(new TextDecoder().decode(b64url2buf(payloadB64)));
-        if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return false;
+        if (payload.role !== 'admin') return false;
+        if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) return false;
         
         return true;
     } catch(e) { return false; }
@@ -35,7 +49,11 @@ async function verifyJwt(token, secret) {
 export default async (req, context) => {
     const url = new URL(req.url);
 
-    const isAdminPage = url.pathname.startsWith('/admin.html') || url.pathname.startsWith('/assets/js/admin.js');
+    const isAdminPage =
+        url.pathname === '/admin' ||
+        url.pathname === '/admin/' ||
+        url.pathname.startsWith('/admin.html') ||
+        url.pathname.startsWith('/assets/js/admin');
     
     // We want to intercept admin API routes too to inject the header from cookie
     const adminApiRoutes = [
@@ -52,7 +70,7 @@ export default async (req, context) => {
 
         let isValid = false;
         if (token && expectedSecret) {
-            if (token === expectedSecret) {
+            if (constantTimeEqual(token, expectedSecret)) {
                 isValid = true;
             } else {
                 isValid = await verifyJwt(token, expectedSecret);

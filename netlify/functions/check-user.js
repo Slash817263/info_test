@@ -91,23 +91,32 @@ exports.handler = async function(event, context) {
         });
 
         const data = response.ok ? await response.json() : [];
-        const finalData = data.filter(d => !d.test_type || !d.test_type.startsWith('progress_')); // excludem salvari partiale
+        const finalData = data.filter(d => {
+            const t = (d.test_type || '').toLowerCase().trim();
+            return !t.startsWith('progress_') && t !== 'category_coverage' && t !== 'lead_diagnostic';
+        }); // excludem salvari partiale, coverage si lead_diagnostic
 
         const hasCompletedInitial = finalData.some(d => {
             if (!d.test_type) return false;
             const t = d.test_type.toLowerCase().trim();
-            if (t === 'category_coverage' || t === 'lead_diagnostic' || t.startsWith('progress_')) return false;
             return t === 'initial' || t.startsWith('initial');
         });
 
         const studentDisplayName = (finalData.length > 0 && finalData[0].student_name) ? finalData[0].student_name : cleanUsername;
 
-        // Calculate Grade (0-10) based on average score
+        // Calculate Grade (0-10) based on average score across actual tests
         let grade = 0;
         if (finalData.length > 0) {
-            let totalScore = 0;
-            finalData.forEach(d => { totalScore += (d.score || 0); });
-            grade = (totalScore / finalData.length) / 10;
+            let totalGradePoints = 0;
+            finalData.forEach(d => {
+                const rawScore = Number(d.score || 0);
+                const maxPts = Number(d.total_points || 0);
+                const testGrade = maxPts > 0
+                    ? Math.min(10, Math.max(0, (rawScore / maxPts) * 10))
+                    : Math.min(10, Math.max(0, rawScore / 10));
+                totalGradePoints += testGrade;
+            });
+            grade = totalGradePoints / finalData.length;
         }
 
         // Calculate Daily Test Completion Today (Europe/Bucharest timezone)

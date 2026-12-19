@@ -91,7 +91,7 @@ async function runAllTests() {
         assert(!utils.verifyPassword('ParolaGresita', hash), 'Parola greșită este respinsă');
         assert(!utils.verifyPassword('', hash), 'Parola vidă este respinsă');
         assert(!utils.verifyPassword(plain, ''), 'Hash-ul vid este respins');
-        assert(utils.verifyPassword('legacy123', 'legacy123'), 'Compatibilitate backward pentru parolele vechi în plaintext');
+        assert(!utils.verifyPassword('legacy123', 'legacy123'), 'Parolele vechi în plaintext sunt respinse după migrarea 100% la scrypt');
 
         // Timing safety check: malformed hash
         assert(!utils.verifyPassword(plain, '$scrypt$invalid$short'), 'Hash-ul malformat este respins fără excepție neprinsă');
@@ -176,23 +176,25 @@ async function runAllTests() {
     logSuite('Taxonomie Canonică & Integritate');
     {
         const expectedTaxonomy = {
-            "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
+            "Fundamente": ["Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
             "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
             "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
             "Backtracking": ["Teorie si aplicare practica"],
-            "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
+            "Grafuri si Arbori": ["Grafuri orientate", "Grafuri neorientate", "Arbori"]
         };
 
         const adminJsContent = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin.js'), 'utf8');
+        const taxonomyJsContent = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/_taxonomy.js'), 'utf8');
         const practiceJsContent = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/manage-practice.js'), 'utf8');
+        assert(practiceJsContent.includes("require('./_taxonomy')"), 'manage-practice.js importă taxonomia centralizată din _taxonomy.js');
 
-        // Check each category in admin.js
+        // Check each category in admin.js & _taxonomy.js
         for (const [cat, subcats] of Object.entries(expectedTaxonomy)) {
             assert(adminJsContent.includes(`"${cat}"`), `Categoria "${cat}" este prezentă în admin.js`);
-            assert(practiceJsContent.includes(`"${cat}"`), `Categoria "${cat}" este prezentă în manage-practice.js`);
+            assert(taxonomyJsContent.includes(`"${cat}"`), `Categoria "${cat}" este prezentă în _taxonomy.js`);
             for (const sub of subcats) {
                 assert(adminJsContent.includes(sub), `Subcategoria "${sub}" este configurată în admin.js`);
-                assert(practiceJsContent.includes(sub), `Subcategoria "${sub}" este configurată în manage-practice.js`);
+                assert(taxonomyJsContent.includes(sub), `Subcategoria "${sub}" este configurată în _taxonomy.js`);
             }
         }
     }
@@ -789,15 +791,15 @@ async function runAllTests() {
 
         // 4. Verificare Taxonomie Canonică & Pseudocod (Section 2.E & 2.F)
         const validCats = {
-            "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
+            "Fundamente": ["Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
             "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
             "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
             "Backtracking": ["Teorie si aplicare practica"],
-            "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
+            "Grafuri si Arbori": ["Grafuri orientate", "Grafuri neorientate", "Arbori"]
         };
         assert(validCats["Fundamente"].includes("Pseudocod"), 'Taxonomie: Subcategoria "Pseudocod" este inclusă canonic în "Fundamente"');
         assertEqual(validCats["Organizarea Datelor"].length, 4, 'Taxonomie: Organizarea Datelor are exact 4 subcategorii');
-        assertEqual(validCats["Grafuri si Arbori"].length, 4, 'Taxonomie: Grafuri si Arbori are exact 4 subcategorii');
+        assertEqual(validCats["Grafuri si Arbori"].length, 3, 'Taxonomie: Grafuri si Arbori are exact 3 subcategorii');
 
         // 5. Verificare Normalizare Număr Telefon (Section 2.C)
         function cleanPhoneNumber(raw) {
@@ -872,6 +874,1544 @@ async function runAllTests() {
         assertEqual(generateLeadUsername('Andrei Popescu'), 'andrei.popescu', 'Lead: "Andrei Popescu" -> username generat "andrei.popescu"');
         assertEqual(generateLeadUsername('Ștefan Voinea'), 'stefan.voinea', 'Lead: "Ștefan Voinea" (diacritice) -> username generat "stefan.voinea"');
         assertEqual(generateLeadUsername('Elena'), 'elena', 'Lead: "Elena" -> username generat "elena"');
+    }
+
+    // ========================================================================
+    // SUITE 11: Faza 1 - Motor Unificat de Randare, Vizual & Logică Critică
+    // ========================================================================
+    logSuite('Faza 1: Motor Unificat de Randare, CSS/HTML/SW & Logică Backend');
+    {
+        const renderer = require('../public/assets/js/content-renderer');
+
+        // 1. Protectie LaTeX (\ne, \neq, \neg, \notin, \nu) & Unicode pseudocod (←, ≤, ≥, ≠)
+        const latexWithNeq = 'Fie expresia $a \\neq b$, $c \\ne 0$, $\\neg p$, $x \\notin A$, $\\nu = 2$.';
+        const normMath = renderer.normalizeDisplayText(latexWithNeq);
+        assert(normMath.includes('\\neq'), 'Renderer: normalizeDisplayText păstrează \\neq intact în $...$');
+        assert(normMath.includes('\\ne '), 'Renderer: normalizeDisplayText păstrează \\ne intact în $...$');
+        assert(normMath.includes('\\neg '), 'Renderer: normalizeDisplayText păstrează \\neg intact în $...$');
+        assert(normMath.includes('\\notin '), 'Renderer: normalizeDisplayText păstrează \\notin intact în $...$');
+        assert(normMath.includes('\\nu '), 'Renderer: normalizeDisplayText păstrează \\nu intact în $...$');
+
+        const pseudo = 'citește n\nx ← 5\ndacă x ≤ 10 și x ≠ 0 atunci scrie x';
+        assert(renderer.isPseudocode(pseudo, ''), 'Renderer: detectează corect Pseudocod după simboluri/cuvinte cheie');
+        assert(renderer.normalizeCodeText(pseudo).includes('←'), 'Renderer: păstrează ← în pseudocod (nu îl convertește în =)');
+        assert(renderer.normalizeCodeText(pseudo).includes('≤'), 'Renderer: păstrează ≤ în pseudocod');
+        assert(renderer.normalizeCodeText(pseudo).includes('≠'), 'Renderer: păstrează ≠ în pseudocod');
+
+        // 2. C++ multi-line & single-line legacy newline handling
+        const cppMulti = 'int main() {\n    cout << "a\\nb";\n}';
+        assertEqual(renderer.normalizeCodeText(cppMulti), cppMulti, 'Renderer: codul C++ multi-linie cu "\\n" literal nu este corupt');
+        const cppLegacy = 'int a = 1;\\ncout << "hi\\n";\\nreturn 0;';
+        const cppExpanded = renderer.normalizeCodeText(cppLegacy);
+        assert(cppExpanded.includes('\n') && cppExpanded.includes('"hi\\n"'), 'Renderer: codul legacy pe o linie expandă \\n exterior dar păstrează literalul "hi\\n"');
+
+        // 3. Backticks inline, HTML escaping în math ($i < n$), și blocuri $$...$$ lipite (#1806)
+        const richBacktickAndMath = 'Funcția `strlen(s)` verifică dacă $i < n$.';
+        const richHtml = renderer.renderRichTextHtml(richBacktickAndMath);
+        assert(richHtml.includes('<code class="inline-code">strlen(s)</code>'), 'Renderer: convertește backticks inline în <code class="inline-code">');
+        assert(richHtml.includes('$i &lt; n$'), 'Renderer: escapează < din interiorul formulelor LaTeX ($i &lt; n$)');
+
+        const gluedDisplayMath = 'de la 0 la 4:$$A = \\begin{pmatrix} 1 & 2 \\end{pmatrix}$$În urma executării';
+        const unglued = renderer.normalizeDisplayText(gluedDisplayMath);
+        assert(unglued.includes('4:\n\n$$A') && unglued.includes('\\end{pmatrix}$$\n\nÎn'), 'Renderer: separă blocurile $$...$$ lipite (#1806)');
+
+        // 4. isCodeOption: guard KaTeX vs opțiuni C++
+        const katexMatrixOpt = '$\\begin{matrix} 0 & 1 \\\\ 1 & 0 \\end{matrix}$';
+        const katexSemiOpt = '$x \\in (-\\infty; 5)$';
+        const cppOpt = 'int ok=1; if(ok) cout<<"Corect";';
+        assert(!renderer.isCodeOption(katexMatrixOpt, 'grid'), 'Renderer: opțiunea cu matrice KaTeX NU este marcată ca code-option');
+        assert(!renderer.isCodeOption(katexSemiOpt, 'grid'), 'Renderer: opțiunea KaTeX cu ; NU este marcată ca code-option');
+        assert(renderer.isCodeOption(cppOpt, 'grid'), 'Renderer: opțiunea cu cod C++ ESTE marcată ca code-option');
+        assert(renderer.renderOptionHtml(cppOpt, 'grid', 'Siruri de caractere').includes('language-cpp'), 'Renderer: opțiunea de cod primește clasa Prism language-cpp');
+
+        // 5. Verificări HTML, CSS & Service Worker
+        const indexHtml = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+        const adminHtml = fs.readFileSync(path.join(__dirname, '../public/admin.html'), 'utf8');
+        const swJs = fs.readFileSync(path.join(__dirname, '../public/service-worker.js'), 'utf8');
+        assert(!indexHtml.includes('user-scalable=no'), 'index.html: nu mai blochează zoom-ul pe mobil (user-scalable=no eliminat)');
+        assert(!indexHtml.includes('0 / 522'), 'index.html: placeholder-ul static 522 a fost eliminat');
+        assert(indexHtml.includes('content-renderer.js'), 'index.html: încarcă content-renderer.js');
+        assert(adminHtml.includes('prism-cpp.min.js'), 'admin.html: încarcă Prism.js C++ pentru evidențiere sintactică');
+        assert(adminHtml.includes('content-renderer.js'), 'admin.html: încarcă content-renderer.js');
+        assert(adminHtml.includes('<option value="grid">'), 'admin.html: include tipul de întrebare "grid"');
+        assert(!adminHtml.includes('onclick="autoFillPresetRandomQuestions()"'), 'admin.html: eliminat handlerul inline duplicat de pe #btn-preset-auto-fill');
+        assert(!adminHtml.includes('onclick="openManualSelectForPreset()"'), 'admin.html: eliminat handlerul inline duplicat de pe #btn-preset-select-questions');
+        assert(swJs.includes("pathname.startsWith('/admin')"), 'service-worker.js: exclude rutele /admin din caching');
+
+        // 6. Teste Mock Contract pentru Backend Functions (cu restaurare sigură global.fetch)
+        const originalFetch = global.fetch;
+        const originalUrl = process.env.SUPABASE_URL;
+        const originalKey = process.env.SUPABASE_SERVICE_KEY;
+        const originalJwt = process.env.JWT_SECRET;
+        const originalAdminSecret = process.env.ADMIN_SECRET;
+
+        process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://mock.supabase.co';
+        process.env.SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || 'mock-service-key';
+        process.env.JWT_SECRET = process.env.JWT_SECRET || 'mock-jwt-secret-test';
+        process.env.ADMIN_SECRET = process.env.ADMIN_SECRET || 'mock-admin-secret-test';
+
+        const jwtMod = require('jsonwebtoken');
+        const effectiveAdminSecret = utils.getLiveEnv('ADMIN_SECRET', process.env.ADMIN_SECRET);
+        const effectiveJwtSecret = utils.getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
+        const mockAdminJwt = jwtMod.sign({ role: 'admin' }, effectiveAdminSecret);
+        const mockStudentJwt = jwtMod.sign({ username: 'elev.test' }, effectiveJwtSecret);
+
+        try {
+            // 6a. fetch-questions.js: ?ids=... păstrează ordinea, ?legacySort=true sortează, ?type=counts include total
+            const fetchQMod = require('../netlify/functions/fetch-questions');
+            const mockQs = [
+                { id: 12, difficulty: 'easy', type: 'grid', text: 'Q12', options_json: ['a', 'b'], correct_index: 0, exam_type: 'Academie' },
+                { id: 88, difficulty: 'hard', type: 'grid', text: 'Q88', options_json: ['a', 'b'], correct_index: 0, exam_type: 'Poli' },
+                { id: 500, difficulty: 'medium', type: 'grid', text: 'Q500', options_json: ['a', 'b'], correct_index: 0, exam_type: 'Initial,Academie' }
+            ];
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2030-01-01' }]) };
+                }
+                if (url.includes('select=id,exam_type') || url.includes('select=id,category,subcategory,exam_type')) {
+                    return { ok: true, status: 200, json: async () => mockQs };
+                }
+                return { ok: true, status: 200, json: async () => mockQs };
+            };
+
+            const resIds = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + mockStudentJwt },
+                queryStringParameters: { ids: '500,12,88', username: 'elev.test' }
+            });
+            assertEqual(resIds.statusCode, 200, 'fetch-questions: ?ids=500,12,88 returnează 200');
+            const bodyIds = JSON.parse(resIds.body);
+            assertDeepEqual(Array.isArray(bodyIds) ? bodyIds.map(q => q.id) : bodyIds, [500, 12, 88], 'fetch-questions: ?ids=500,12,88 păstrează ordinea exactă cerută (nu re-sortează)');
+
+            const resLegacy = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + mockStudentJwt },
+                queryStringParameters: { ids: '500,12,88', username: 'elev.test', legacySort: 'true' }
+            });
+            const bodyLegacy = JSON.parse(resLegacy.body);
+            assertDeepEqual(Array.isArray(bodyLegacy) ? bodyLegacy.map(q => q.id) : bodyLegacy, [12, 500, 88], 'fetch-questions: ?legacySort=true păstrează sortarea pe dificultate pentru sesiunile vechi');
+
+            const resCounts = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': mockAdminJwt },
+                queryStringParameters: { admin: 'true', type: 'counts' }
+            });
+            const bodyCounts = JSON.parse(resCounts.body);
+            assertEqual(bodyCounts.total, 3, 'fetch-questions: ?type=counts returnează total unic fără dublarea categoriilor suprapuse');
+
+            // 6b. check-user.js: exclude category_coverage & lead_diagnostic din media notei
+            const checkUserMod = require('../netlify/functions/check-user');
+            const studentWithHashJwt = jwtMod.sign({ username: 'elev.test', hashPrefix: 'mockhashprefix1' }, effectiveJwtSecret);
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ username: 'elev.test', password: 'mockhashprefix123456', expires_at: '2030-01-01', phone_number: '0712345678', gdpr_consent: true }]) };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ([
+                        { id: 1, student_name: 'elev.test', test_type: 'category_coverage', score: 350, total_points: 1686, created_at: '2026-12-01T10:00:00Z' },
+                        { id: 2, student_name: 'elev.test', test_type: 'lead_diagnostic', score: 90, total_points: 100, created_at: '2026-12-01T10:00:00Z' },
+                        { id: 3, student_name: 'elev.test', test_type: 'intermediar:Poli', score: 80, total_points: 100, created_at: '2026-12-02T10:00:00Z' }
+                    ])
+                };
+            };
+            const resCheck = await checkUserMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentWithHashJwt },
+                body: JSON.stringify({ username: 'elev.test' })
+            });
+            assertEqual(resCheck.statusCode, 200, 'check-user: returnează 200 OK');
+            const bodyCheck = JSON.parse(resCheck.body);
+            assertEqual(bodyCheck.grade, '8.00', 'check-user: nota estimată exclude category_coverage și lead_diagnostic (returnează 8.00)');
+
+            // 6b2. fetch-results.js: ?summary=true calculează category_stats fără a trimite details_json complet
+            const fetchResultsMod = require('../netlify/functions/fetch-results');
+            global.fetch = async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ([{
+                    id: 50,
+                    student_name: 'elev.test',
+                    student_username: 'elev.test',
+                    score: 50,
+                    total_points: 100,
+                    test_type: 'intermediar:Poli',
+                    created_at: '2026-12-02T10:00:00Z',
+                    details_json: [
+                        { id: 1, category: 'Fundamente', isCorrect: true },
+                        { id: 2, category: 'Fundamente', isCorrect: false },
+                        { id: 3, category: 'Backtracking', isCorrect: false }
+                    ]
+                }])
+            });
+            const resSummary = await fetchResultsMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': mockAdminJwt },
+                queryStringParameters: { summary: 'true' }
+            });
+            assertEqual(resSummary.statusCode, 200, 'fetch-results: ?summary=true returnează 200');
+            const summaryRows = JSON.parse(resSummary.body);
+            assert(summaryRows[0].details_json === undefined, 'fetch-results: ?summary=true nu expune payload-ul mare details_json');
+            assertDeepEqual(summaryRows[0].category_stats, { Fundamente: { seen: 2, correct: 1 }, Backtracking: { seen: 1, correct: 0 } }, 'fetch-results: ?summary=true returnează category_stats agregat corect pentru triaj');
+
+            // 6c. manage-assigned-tests.js: preselected_ids.length > target_length NU dă TypeError (HTTP 500)
+            const manageAssignedMod = require('../netlify/functions/manage-assigned-tests');
+            const poolQs = [
+                { id: 1, exam_type: 'Diverse', category: 'Fundamente', subcategory: 'Vectori', difficulty: 'hard' },
+                { id: 2, exam_type: 'Diverse', category: 'Fundamente', subcategory: 'Vectori', difficulty: 'easy' },
+                { id: 3, exam_type: 'Diverse', category: 'Fundamente', subcategory: 'Vectori', difficulty: 'medium' }
+            ];
+            global.fetch = async (url, opts) => {
+                if (url.includes('/questions')) {
+                    return { ok: true, status: 200, json: async () => poolQs };
+                }
+                if (url.includes('/results')) {
+                    return { ok: true, status: 200, json: async () => [] };
+                }
+                if (url.includes('/assigned_tests') && opts && opts.method === 'POST') {
+                    return { ok: true, status: 201, json: async () => ([JSON.parse(opts.body)]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resAssign = await manageAssignedMod.handler({
+                httpMethod: 'POST',
+                headers: { 'x-admin-token': mockAdminJwt },
+                body: JSON.stringify({
+                    student_username: 'elev.test',
+                    exam_type: 'Diverse',
+                    target_length: 1,
+                    deadline: '2026-12-20T20:00:00Z',
+                    preselected_ids: [1, 2, 3],
+                    draft: true
+                })
+            });
+            assertEqual(resAssign.statusCode, 200, 'manage-assigned-tests: selecția manuală cu preselected_ids > target_length nu aruncă TypeError');
+            const bodyAssign = JSON.parse(resAssign.body);
+            assertEqual(bodyAssign.target_length, 3, 'manage-assigned-tests: actualizează corect target_length la 3');
+            assertDeepEqual(bodyAssign.questions_ids, [2, 3, 1], 'manage-assigned-tests: sortează întrebările pe dificultate (easy -> medium -> hard)');
+
+            // 6d. manage-questions.js: normalizeExamType păstrează toate etichetele & PUT validează correct_index
+            const manageQMod = require('../netlify/functions/manage-questions');
+            let patchedPayload = null;
+            global.fetch = async (url, opts) => {
+                if (opts && opts.method === 'PATCH') {
+                    patchedPayload = JSON.parse(opts.body);
+                    return { ok: true, status: 200, json: async () => ([{ id: 10, ...patchedPayload }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resPutOk = await manageQMod.handler({
+                httpMethod: 'PUT',
+                headers: { 'x-admin-token': mockAdminJwt },
+                queryStringParameters: { id: '10' },
+                body: JSON.stringify({ exam_type: 'Initial, BAC, Diverse', options_json: ['A', 'B'], correct_index: 1 })
+            });
+            assertEqual(resPutOk.statusCode, 200, 'manage-questions PUT: payload valid returnează 200');
+            assertEqual(patchedPayload.exam_type, 'Initial,BAC,Diverse', 'manage-questions: normalizeExamType păstrează toate etichetele când Initial este inclus');
+
+            const resPutBadIdx = await manageQMod.handler({
+                httpMethod: 'PUT',
+                headers: { 'x-admin-token': mockAdminJwt },
+                queryStringParameters: { id: '10' },
+                body: JSON.stringify({ options_json: ['A', 'B'], correct_index: 5 })
+            });
+            assertEqual(resPutBadIdx.statusCode, 400, 'manage-questions PUT: correct_index în afara opțiunilor returnează 400');
+
+            // 6e. save-result.js: returnează earned_xp în răspuns (10 întrebări Diverse valide, 1 corectă -> 10 XP)
+            const saveResMod = require('../netlify/functions/save-result');
+            const tenMockQuestions = Array.from({ length: 10 }, (_, idx) => ({
+                id: idx + 1,
+                category: 'Fundamente',
+                difficulty: 'easy',
+                text: `Q${idx + 1}`,
+                options_json: ['a', 'b'],
+                correct_index: 0,
+                exam_type: 'Diverse'
+            }));
+            global.fetch = async (url, opts) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2030-01-01', phone_number: '0712345678' }]) };
+                }
+                if (url.includes('/questions')) {
+                    return { ok: true, status: 200, json: async () => tenMockQuestions };
+                }
+                if (url.includes('/results') && opts && opts.method === 'POST') {
+                    return { ok: true, status: 201, json: async () => ([{ id: 99 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resSave = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + mockStudentJwt },
+                body: JSON.stringify({
+                    student_username: 'elev.test',
+                    test_type: 'intermediar',
+                    exam_type: 'Diverse',
+                    question_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                    answers_json: [0, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+                    time_taken_ms: 15000
+                })
+            });
+            assertEqual(resSave.statusCode, 201, 'save-result: salvare validă returnează 201');
+            const bodySave = JSON.parse(resSave.body);
+            assertEqual(bodySave.earned_xp, 10, 'save-result: include earned_xp în răspunsul JSON');
+        } finally {
+            global.fetch = originalFetch;
+            if (originalUrl !== undefined) process.env.SUPABASE_URL = originalUrl; else delete process.env.SUPABASE_URL;
+            if (originalKey !== undefined) process.env.SUPABASE_SERVICE_KEY = originalKey; else delete process.env.SUPABASE_SERVICE_KEY;
+            if (originalJwt !== undefined) process.env.JWT_SECRET = originalJwt; else delete process.env.JWT_SECRET;
+            if (originalAdminSecret !== undefined) process.env.ADMIN_SECRET = originalAdminSecret; else delete process.env.ADMIN_SECRET;
+        }
+    }
+
+    // ========================================================================
+    // SUITE 12: Faza 3 - Hardening Securitate API/Edge & Rapoarte Email
+    // ========================================================================
+    logSuite('Faza 3: Hardening Securitate, Control Acces & Rapoarte Email');
+    {
+        // 1. _utils.js safeEqual & escapeHtml
+        assert(utils.safeEqual('secret123', 'secret123'), '_utils: safeEqual acceptă șiruri identice');
+        assert(!utils.safeEqual('secret123', 'secret124'), '_utils: safeEqual respinge șiruri diferite de aceeași lungime');
+        assert(!utils.safeEqual('secret123', 'short'), '_utils: safeEqual respinge lungimi diferite fără excepție');
+        assertEqual(utils.escapeHtml('#include <iostream> & "x"'), '#include &lt;iostream&gt; &amp; &quot;x&quot;', '_utils: escapeHtml protejează codul C++ și atributele HTML');
+
+        // 2. protect-admin.js checks
+        const edgeSrc = fs.readFileSync(path.join(__dirname, '../netlify/edge-functions/protect-admin.js'), 'utf8');
+        assert(edgeSrc.includes("url.pathname === '/admin'") && edgeSrc.includes("url.pathname === '/admin/'"), 'protect-admin: protejează inclusiv rutele /admin și /admin/');
+        assert(edgeSrc.includes("payload.role !== 'admin'"), 'protect-admin: validează rolul admin în JWT');
+        assert(edgeSrc.includes('constantTimeEqual'), 'protect-admin: comparare constant-time a secretului');
+
+        const originalFetch = global.fetch;
+        const originalUrl = process.env.SUPABASE_URL;
+        const originalKey = process.env.SUPABASE_SERVICE_KEY;
+        const originalJwt = process.env.JWT_SECRET;
+        const originalAdminSecret = process.env.ADMIN_SECRET;
+        const originalInternal = process.env.INTERNAL_API_SECRET;
+        const originalResend = process.env.RESEND_API_KEY;
+
+        process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'https://mock.supabase.co';
+        process.env.SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || 'mock-service-key';
+        process.env.JWT_SECRET = process.env.JWT_SECRET || 'mock-jwt-secret-test';
+        process.env.ADMIN_SECRET = process.env.ADMIN_SECRET || 'mock-admin-secret-test';
+
+        const jwtMod = require('jsonwebtoken');
+        const effAdminSecret = utils.getLiveEnv('ADMIN_SECRET', process.env.ADMIN_SECRET);
+        const effJwtSecret = utils.getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
+        const effInternalSecret = utils.getLiveEnv('INTERNAL_API_SECRET', 'mock-internal-secret-phase3');
+        if (!process.env.INTERNAL_API_SECRET) process.env.INTERNAL_API_SECRET = effInternalSecret;
+
+        const mockAdminJwt = jwtMod.sign({ role: 'admin' }, effAdminSecret);
+        const mockStudentJwt = jwtMod.sign({ username: 'elev.sec' }, effJwtSecret);
+
+        try {
+            // 3. fetch-questions.js access control & fail-closed checks
+            const fetchQMod = require('../netlify/functions/fetch-questions');
+            const initialPool = Array.from({ length: 35 }, (_, idx) => ({
+                id: idx + 1,
+                difficulty: 'easy',
+                type: 'grid',
+                category: 'Fundamente',
+                subcategory: 'Vectori',
+                exam_type: 'Initial',
+                text: `Q${idx + 1}`,
+                options_json: ['a', 'b'],
+                correct_index: 0,
+                hint: 'Secret hint'
+            }));
+
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2030-01-01' }]) };
+                }
+                return { ok: true, status: 200, json: async () => initialPool };
+            };
+
+            const rUnauthIds = await fetchQMod.handler({ httpMethod: 'GET', headers: {}, queryStringParameters: { ids: '1,2' } });
+            assertEqual(rUnauthIds.statusCode, 401, 'fetch-questions: ?ids=1,2 neautentificat (fără type=initial) returnează 401');
+
+            const rUnauthInterm = await fetchQMod.handler({ httpMethod: 'GET', headers: {}, queryStringParameters: { type: 'intermediar', examType: 'Poli' } });
+            assertEqual(rUnauthInterm.statusCode, 401, 'fetch-questions: ?type=intermediar&examType=Poli neautentificat returnează 401');
+
+            const rUnauthCounts = await fetchQMod.handler({ httpMethod: 'GET', headers: {}, queryStringParameters: { type: 'counts' } });
+            assertEqual(rUnauthCounts.statusCode, 401, 'fetch-questions: ?type=counts neautentificat returnează 401');
+
+            const rBadAdmin = await fetchQMod.handler({ httpMethod: 'GET', headers: { 'x-admin-token': 'forged-token' }, queryStringParameters: { admin: 'true' } });
+            assertEqual(rBadAdmin.statusCode, 401, 'fetch-questions: ?admin=true cu token invalid returnează 401 (fail-closed)');
+
+            const rMalformedIds = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + mockStudentJwt },
+                queryStringParameters: { ids: '1,DROP_TABLE' }
+            });
+            assertEqual(rMalformedIds.statusCode, 400, 'fetch-questions: ?ids=1,DROP_TABLE malformat returnează 400');
+
+            const rPublicInit = await fetchQMod.handler({ httpMethod: 'GET', headers: {}, queryStringParameters: { type: 'initial' } });
+            assertEqual(rPublicInit.statusCode, 200, 'fetch-questions: ?type=initial public returnează 200');
+            const pubInitList = JSON.parse(rPublicInit.body);
+            assertEqual(pubInitList.length, 30, 'fetch-questions: ?type=initial public este limitat la maxim 30 întrebări');
+            assert(pubInitList.every(q => q.hint === null && q.correct_index === undefined), 'fetch-questions: ?type=initial public nu expune hint sau correct_index');
+            assert((rPublicInit.headers['Access-Control-Allow-Headers'] || '').includes('Authorization'), 'fetch-questions: CORS include Authorization header');
+
+            // 4. submit-lead.js answer-key oracle & score bounds
+            const submitLeadMod = require('../netlify/functions/submit-lead');
+            global.fetch = async (url, opts) => {
+                if (url.includes('/questions')) {
+                    if (opts && opts.method === 'HEAD') {
+                        return { ok: true, status: 200, headers: { get: (k) => k.toLowerCase() === 'content-range' ? '0-9/10' : null } };
+                    }
+                    // Simulate Supabase returning fewer rows when a non-Initial ID is filtered by exam_type=ilike.*Initial*
+                    if (url.includes('in.(1,999)')) {
+                        return { ok: true, status: 200, json: async () => ([initialPool[0]]) };
+                    }
+                    return { ok: true, status: 200, json: async () => initialPool.slice(0, 10) };
+                }
+                if (url.includes('/results')) {
+                    return { ok: true, status: 201, json: async () => ([{ id: 123 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+
+            const rLeadTooMany = await submitLeadMod.handler({
+                httpMethod: 'POST',
+                headers: {},
+                body: JSON.stringify({
+                    first_name: 'Ana', last_name: 'Pop', phone: '0712345678', gdpr_consent: true,
+                    question_ids: Array.from({ length: 31 }, (_, i) => i + 1),
+                    answers_json: Array(31).fill(0)
+                })
+            });
+            assertEqual(rLeadTooMany.statusCode, 400, 'submit-lead: respinge >30 întrebări cu 400');
+
+            const rLeadDup = await submitLeadMod.handler({
+                httpMethod: 'POST',
+                headers: {},
+                body: JSON.stringify({
+                    first_name: 'Ana', last_name: 'Pop', phone: '0712345678', gdpr_consent: true,
+                    question_ids: [1, 1],
+                    answers_json: [0, 0]
+                })
+            });
+            assertEqual(rLeadDup.statusCode, 400, 'submit-lead: respinge ID-uri duplicate cu 400');
+
+            const rLeadOracle = await submitLeadMod.handler({
+                httpMethod: 'POST',
+                headers: {},
+                body: JSON.stringify({
+                    first_name: 'Ana', last_name: 'Pop', phone: '0712345678', gdpr_consent: true,
+                    question_ids: [1, 999],
+                    answers_json: [0, 0]
+                })
+            });
+            assertEqual(rLeadOracle.statusCode, 400, 'submit-lead: respinge întrebări din afara setului Initial (oracol blocat)');
+
+            const rLead10 = await submitLeadMod.handler({
+                httpMethod: 'POST',
+                headers: {},
+                body: JSON.stringify({
+                    first_name: 'Ana', last_name: 'Pop', phone: '0712345678', gdpr_consent: true,
+                    question_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                    answers_json: Array(10).fill(0)
+                })
+            });
+            assertEqual(rLead10.statusCode, 200, 'submit-lead: 10 întrebări Initial valide returnează 200');
+            assertEqual(JSON.parse(rLead10.body).score, 100, 'submit-lead: scorul dinamic este 100/100 pentru 10/10 corecte (fără 10/3 fix)');
+
+            // 5. manage-students.js removes raw password column
+            const manageStudentsMod = require('../netlify/functions/manage-students');
+            global.fetch = async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ([{ id: 7, username: 'elev.sec', password: '$scrypt$salt$deadbeefhash', phone_number: '0712345678', created_at: '2026-01-01T00:00:00Z' }])
+            });
+            const rStudentsGet = await manageStudentsMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': mockAdminJwt }
+            });
+            assertEqual(rStudentsGet.statusCode, 200, 'manage-students: GET returnează 200');
+            const studentRows = JSON.parse(rStudentsGet.body);
+            assert(studentRows[0].password === undefined, 'manage-students: GET elimină complet coloana password din răspuns');
+            assert(studentRows[0].has_password === true && studentRows[0].is_password_hashed === true, 'manage-students: GET expune doar has_password și is_password_hashed');
+
+            // 6. manage-practice.js sync_coverage rejects unverified client mastery spoofing
+            const managePracticeMod = require('../netlify/functions/manage-practice');
+            let patchedCoverageBody = null;
+            global.fetch = async (url, opts) => {
+                if (url.includes('student_practice_progress')) {
+                    return { ok: false, status: 404, text: async () => 'PGRST205: table does not exist' };
+                }
+                if (url.includes('test_type=eq.category_coverage') && (!opts || !opts.method || opts.method === 'GET')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 50, details_json: [1, 2], answers_json: [] }]) };
+                }
+                if (opts && opts.method === 'PATCH') {
+                    patchedCoverageBody = JSON.parse(opts.body);
+                    return { ok: true, status: 200, json: async () => ([patchedCoverageBody]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const rSyncSpoof = await managePracticeMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + mockStudentJwt },
+                body: JSON.stringify({
+                    action: 'sync_coverage',
+                    student_username: 'elev.sec',
+                    newly_mastered_ids: [999, 1000, 1001],
+                    wrong_answers: []
+                })
+            });
+            assertEqual(rSyncSpoof.statusCode, 200, 'manage-practice sync_coverage: răspunde 200 compatibil');
+            assertDeepEqual(patchedCoverageBody.details_json, [1, 2], 'manage-practice sync_coverage: ignoră newly_mastered_ids neverificate server-side');
+
+            // 7. send-report-email.js escapes XSS / #include <iostream>, embeds KaTeX, fixes WA diacritics
+            const emailMod = require('../netlify/functions/send-report-email');
+            let resendReqBody = null;
+            process.env.RESEND_API_KEY = 're_mock_test_key';
+            global.fetch = async (url, opts) => {
+                if (url.includes('api.resend.com')) {
+                    resendReqBody = JSON.parse(opts.body);
+                    return { ok: true, status: 200, json: async () => ({ id: 'email_123' }) };
+                }
+                return { ok: true, status: 200, json: async () => ({}) };
+            };
+            const rEmail = await emailMod.handler({
+                httpMethod: 'POST',
+                headers: { 'x-internal-secret': effInternalSecret },
+                body: JSON.stringify({
+                    student_name: '<script>alert(1)</script> Ion',
+                    phone: '0712345678',
+                    score: 70,
+                    total_points: 100,
+                    time_taken_ms: 120000,
+                    blur_count: 0,
+                    details: [{
+                        category: 'Fundamente',
+                        subcategory: 'Vectori',
+                        text: 'Ce afișează <script>x</script>?',
+                        code: '#include <iostream>\nusing namespace std;\ncout << "ok";',
+                        options: ['<tag>', 'ok'],
+                        studentAnswer: 0,
+                        correctAnswer: 1,
+                        isCorrect: false
+                    }]
+                })
+            });
+            assertEqual(rEmail.statusCode, 200, 'send-report-email: trimitere mock returnează 200');
+            assert(resendReqBody && resendReqBody.html && !resendReqBody.html.includes('<script>alert(1)</script>'), 'send-report-email: escapează tag-urile HTML periculoase din numele elevului');
+            assert(resendReqBody.html.includes('AcaDe-Informatic%C4%83'), 'send-report-email: mesajul WhatsApp conține diacritice corecte (AcaDe-Informatică)');
+            const attHtml = Buffer.from(resendReqBody.attachments[0].content, 'base64').toString('utf8');
+            assert(attHtml.includes('#include &lt;iostream&gt;') && attHtml.includes('cout &lt;&lt;'), 'send-report-email: codul C++ cu <iostream> și << este escapat corect (nu dispare)');
+            assert(attHtml.includes('katex.min.css') && attHtml.includes('auto-render'), 'send-report-email: atașamentul HTML include suport KaTeX auto-render');
+        } finally {
+            global.fetch = originalFetch;
+            if (originalUrl !== undefined) process.env.SUPABASE_URL = originalUrl; else delete process.env.SUPABASE_URL;
+            if (originalKey !== undefined) process.env.SUPABASE_SERVICE_KEY = originalKey; else delete process.env.SUPABASE_SERVICE_KEY;
+            if (originalJwt !== undefined) process.env.JWT_SECRET = originalJwt; else delete process.env.JWT_SECRET;
+            if (originalAdminSecret !== undefined) process.env.ADMIN_SECRET = originalAdminSecret; else delete process.env.ADMIN_SECRET;
+            if (originalInternal !== undefined) process.env.INTERNAL_API_SECRET = originalInternal; else delete process.env.INTERNAL_API_SECRET;
+            if (originalResend !== undefined) process.env.RESEND_API_KEY = originalResend; else delete process.env.RESEND_API_KEY;
+        }
+    }
+
+    // ========================================================================
+    // SUITE 13: Faza 4 — Performanță, Modularizare & Normalizare Schema
+    // ========================================================================
+    logSuite('Faza 4: Performanță, Modularizare & Normalizare Schema');
+    {
+        const taxonomyMod = require('../netlify/functions/_taxonomy');
+        assertEqual(taxonomyMod.CANONICAL_CATEGORIES.length, 5, '_taxonomy: exportă exact 5 categorii canonice');
+        const totalSubcats = Object.values(taxonomyMod.CANONICAL_TAXONOMY).reduce((acc, arr) => acc + arr.length, 0);
+        assertEqual(totalSubcats, 15, '_taxonomy: exportă exact 15 subcategorii canonice');
+
+        const histMod = require('../netlify/functions/_studentHistory');
+        assert(histMod.isMissingRelationOrColumnError(404, 'PGRST205: table does not exist'), '_studentHistory: detectează 404 PGRST205');
+        assert(histMod.isMissingRelationOrColumnError(400, '42703 column is_discussed does not exist'), '_studentHistory: detectează 400 42703 (coloană lipsă)');
+        assert(!histMod.isMissingRelationOrColumnError(500, 'Internal Error'), '_studentHistory: nu confundă HTTP 500 cu schemă lipsă');
+
+        // buildStudentQuestionStatus merges normalized practice progress + chronological tests
+        const builtStatus = histMod.buildStudentQuestionStatus(
+            [{
+                test_type: 'intermediar:Poli',
+                details_json: [
+                    { id: 4, studentAnswer: 1, correctAnswer: 1, isCorrect: true },
+                    { id: 1, studentAnswer: 2, correctAnswer: 0, isCorrect: false } // #1 was already mastered -> stays mastered
+                ]
+            }],
+            {
+                mastered_ids: [1, 2],
+                wrong_answers: [{ id: 3, studentAnswer: 2 }, { id: 1, studentAnswer: 3 }]
+            }
+        );
+        assert(builtStatus.masteredSet.has(1) && builtStatus.masteredSet.has(2) && builtStatus.masteredSet.has(4), '_studentHistory: buildStudentQuestionStatus agregă masteredSet din progress + teste');
+        assert(builtStatus.wrongSet.has(3) && !builtStatus.wrongSet.has(1), '_studentHistory: mastered are precedență față de wrongSet');
+
+        // Also handles legacy object-map format for wrong_answers
+        const builtLegacyMap = histMod.buildStudentQuestionStatus([], {
+            mastered_ids: [10],
+            wrong_answers: { '11': { studentAnswer: 1 }, '12': 2 }
+        });
+        assert(builtLegacyMap.wrongSet.has(11) && builtLegacyMap.wrongSet.has(12), '_studentHistory: suportă și formatul obiect legacy pentru wrong_answers');
+
+        // Dual-path mock tests
+        const originalFetch = global.fetch;
+        const originalUrl = process.env.SUPABASE_URL;
+        const originalKey = process.env.SUPABASE_SERVICE_KEY;
+        const originalJwt = process.env.JWT_SECRET;
+        const originalAdmin = process.env.ADMIN_SECRET;
+        const utilsMod = require('../netlify/functions/_utils');
+        const jwtMod = require('jsonwebtoken');
+
+        process.env.SUPABASE_URL = 'https://mock.supabase.co';
+        process.env.SUPABASE_SERVICE_KEY = 'mock-service-key';
+        const effJwt = utilsMod.getLiveEnv('JWT_SECRET', 'mock-jwt-secret');
+        const effAdmin = utilsMod.getLiveEnv('ADMIN_SECRET', 'mock-admin-secret');
+        process.env.JWT_SECRET = effJwt;
+        process.env.ADMIN_SECRET = effAdmin;
+
+        try {
+            // a) fetchStudentPracticeProgress & saveStudentPracticeProgress: normalized + 404 fallback
+            global.fetch = async (url, opts) => {
+                if (url.includes('/student_practice_progress') && (!opts || !opts.method || opts.method === 'GET')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 7, student_username: 'ana', mastered_ids: [5, 6], wrong_answers: [{ id: 9, studentAnswer: 1 }], total_points: 1684 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const normCov = await histMod.fetchStudentPracticeProgress('https://mock.supabase.co', 'key', 'ana');
+            assertEqual(normCov.source, 'normalized', '_studentHistory: fetchStudentPracticeProgress folosește student_practice_progress când există');
+            assertDeepEqual(normCov.row.mastered_ids, [5, 6], '_studentHistory: parsează corect mastered_ids din tabela normalizată');
+
+            let upsertUrlCalled = null;
+            let upsertPreferHeader = null;
+            global.fetch = async (url, opts) => {
+                if (url.includes('/student_practice_progress') && opts && opts.method === 'POST') {
+                    upsertUrlCalled = url;
+                    upsertPreferHeader = opts.headers && opts.headers.Prefer;
+                    return { ok: true, status: 200, json: async () => ([{ id: 7 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const saveNormRes = await histMod.saveStudentPracticeProgress('https://mock.supabase.co', 'key', {
+                studentUsername: 'ana',
+                masteredIds: [5, 6, 9],
+                wrongAnswers: [],
+                totalPoints: 1684
+            });
+            assertEqual(saveNormRes.source, 'normalized', '_studentHistory: saveStudentPracticeProgress face UPSERT în student_practice_progress');
+            assert(upsertUrlCalled && upsertUrlCalled.includes('on_conflict=student_username'), '_studentHistory: folosește on_conflict=student_username pentru UPSERT atomic');
+            assert(upsertPreferHeader && upsertPreferHeader.includes('resolution=merge-duplicates'), '_studentHistory: trimite header Prefer: resolution=merge-duplicates');
+
+            // 404 PGRST205 fallback for practice progress
+            global.fetch = async (url, opts) => {
+                if (url.includes('/student_practice_progress')) {
+                    return { ok: false, status: 404, text: async () => 'PGRST205 Could not find table student_practice_progress' };
+                }
+                if (url.includes('test_type=eq.category_coverage')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 99, student_username: 'ana', details_json: [11], answers_json: [] }]) };
+                }
+                if (url.includes('/results') && opts && opts.method === 'PATCH') {
+                    return { ok: true, status: 200, json: async () => ([{ id: 99 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const fbCov = await histMod.fetchStudentPracticeProgress('https://mock.supabase.co', 'key', 'ana');
+            assertEqual(fbCov.source, 'legacy', '_studentHistory: fetchStudentPracticeProgress face fallback la results pe 404 PGRST205');
+            const fbSaveCov = await histMod.saveStudentPracticeProgress('https://mock.supabase.co', 'key', {
+                studentUsername: 'ana',
+                masteredIds: [11, 12],
+                wrongAnswers: [],
+                totalPoints: 1684,
+                legacyRowId: 99
+            });
+            assertEqual(fbSaveCov.source, 'legacy', '_studentHistory: saveStudentPracticeProgress face fallback PATCH results pe 404 PGRST205');
+
+            // b) upsertAssignedProgress: atomic UPSERT + 404 fallback
+            let normProgUrl = null;
+            global.fetch = async (url, opts) => {
+                if (url.includes('/assigned_test_progress') && opts && opts.method === 'POST') {
+                    normProgUrl = url;
+                    return { ok: true, status: 200, json: async () => ([{ id: 1 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const upAssignedNorm = await histMod.upsertAssignedProgress('https://mock.supabase.co', 'key', {
+                studentUsername: 'ana',
+                assignedTestId: 'uuid-123',
+                answersJson: [0, 1],
+                currentIndex: 2,
+                timeTakenMs: 45000,
+                questionsOrder: [10, 20]
+            });
+            assertEqual(upAssignedNorm.source, 'normalized', '_studentHistory: upsertAssignedProgress scrie în assigned_test_progress');
+            assert(normProgUrl && normProgUrl.includes('on_conflict=student_username,assigned_test_id'), '_studentHistory: folosește on_conflict=student_username,assigned_test_id');
+
+            let legacyDeleted = false;
+            let legacyInserted = false;
+            global.fetch = async (url, opts) => {
+                if (url.includes('/assigned_test_progress')) {
+                    return { ok: false, status: 404, text: async () => 'PGRST205 table does not exist' };
+                }
+                if (url.includes('/results') && opts && opts.method === 'DELETE') {
+                    legacyDeleted = true;
+                    return { ok: true, status: 200, json: async () => [] };
+                }
+                if (url.includes('/results') && opts && opts.method === 'POST') {
+                    legacyInserted = true;
+                    return { ok: true, status: 201, json: async () => ([{ id: 2 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const upAssignedLegacy = await histMod.upsertAssignedProgress('https://mock.supabase.co', 'key', {
+                studentUsername: 'ana',
+                assignedTestId: 'uuid-123',
+                answersJson: [0],
+                currentIndex: 1,
+                timeTakenMs: 10000,
+                questionsOrder: [10]
+            });
+            assertEqual(upAssignedLegacy.source, 'legacy', '_studentHistory: upsertAssignedProgress revine la legacy pe 404 PGRST205');
+            assert(legacyDeleted && legacyInserted, '_studentHistory: fallback-ul legacy execută DELETE + INSERT în results');
+
+            // c) manage-practice.js get_coverage: lightweight select (fără over-fetching)
+            const managePracticeMod = require('../netlify/functions/manage-practice');
+            const studentJwt = jwtMod.sign({ username: 'ana' }, effJwt);
+            let capturedQuestionsSelectUrl = '';
+            global.fetch = async (url) => {
+                if (url.includes('/questions?')) {
+                    capturedQuestionsSelectUrl = url;
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ([
+                            { id: 1, category: 'Fundamente', subcategory: 'Pseudocod' },
+                            { id: 2, category: 'Fundamente', subcategory: 'Pseudocod' }
+                        ])
+                    };
+                }
+                if (url.includes('/student_practice_progress')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 1, student_username: 'ana', mastered_ids: [1], wrong_answers: [] }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const covRes = await managePracticeMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + studentJwt },
+                queryStringParameters: { action: 'get_coverage', student_username: 'ana' }
+            });
+            assertEqual(covRes.statusCode, 200, 'manage-practice get_coverage: returnează 200');
+            assert(capturedQuestionsSelectUrl.includes('select=id,category,subcategory'), 'manage-practice get_coverage: selectează doar id,category,subcategory (fără over-fetching)');
+            assert(!capturedQuestionsSelectUrl.includes('options_json') && !capturedQuestionsSelectUrl.includes('code,'), 'manage-practice get_coverage: nu descarcă text/code/options_json');
+            const covBody = JSON.parse(covRes.body);
+            assertEqual(covBody.total_mastered, 1, 'manage-practice get_coverage: agregă corect din student_practice_progress');
+            assertEqual(covBody.overall_percent, 50, 'manage-practice get_coverage: calculează procentajul global (50%)');
+
+            // d) update-result-status.js: dual-column PATCH + fallback pe 42703/PGRST204
+            const updateStatusMod = require('../netlify/functions/update-result-status');
+            let patchBodies = [];
+            let patchAttempt = 0;
+            global.fetch = async (url, opts) => {
+                if (url.includes('/results') && opts && opts.method === 'PATCH') {
+                    patchAttempt++;
+                    patchBodies.push(JSON.parse(opts.body));
+                    if (patchAttempt === 1) {
+                        return { ok: false, status: 400, text: async () => 'PGRST204 Could not find the \'is_discussed\' column of \'results\'' };
+                    }
+                    return { ok: true, status: 200, json: async () => ([{ id: 42, student_email: 'discussed' }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const updFallbackRes = await updateStatusMod.handler({
+                httpMethod: 'POST',
+                headers: { 'x-admin-token': effAdmin },
+                body: JSON.stringify({ id: 42, discussed: true })
+            });
+            assertEqual(updFallbackRes.statusCode, 200, 'update-result-status: fallback automat când lipsește coloana is_discussed');
+            assertEqual(patchBodies.length, 2, 'update-result-status: încearcă mai întâi cu is_discussed și reîncearcă doar cu student_email');
+            assert(patchBodies[0].is_discussed === true && patchBodies[1].is_discussed === undefined, 'update-result-status: al doilea PATCH omite is_discussed lipsă');
+        } finally {
+            global.fetch = originalFetch;
+            if (originalUrl !== undefined) process.env.SUPABASE_URL = originalUrl; else delete process.env.SUPABASE_URL;
+            if (originalKey !== undefined) process.env.SUPABASE_SERVICE_KEY = originalKey; else delete process.env.SUPABASE_SERVICE_KEY;
+            if (originalJwt !== undefined) process.env.JWT_SECRET = originalJwt; else delete process.env.JWT_SECRET;
+            if (originalAdmin !== undefined) process.env.ADMIN_SECRET = originalAdmin; else delete process.env.ADMIN_SECRET;
+        }
+
+        // e) supabase_phase4_normalization.sql structural checks
+        const phase4Sql = fs.readFileSync(path.resolve(__dirname, '../supabase_phase4_normalization.sql'), 'utf8');
+        assert(phase4Sql.includes('ADD COLUMN IF NOT EXISTS is_discussed BOOLEAN'), 'SQL Faza 4: adaugă coloana booleană is_discussed pe results');
+        assert(phase4Sql.includes('CREATE TABLE IF NOT EXISTS assigned_test_progress'), 'SQL Faza 4: creează tabela assigned_test_progress');
+        assert(phase4Sql.includes('CREATE TABLE IF NOT EXISTS student_practice_progress'), 'SQL Faza 4: creează tabela student_practice_progress');
+        assert(phase4Sql.includes('ENABLE ROW LEVEL SECURITY') && phase4Sql.includes('CREATE POLICY "Deny all public access" ON assigned_test_progress'), 'SQL Faza 4: blochează accesul public RLS pe assigned_test_progress');
+        assert(phase4Sql.includes('CREATE POLICY "Deny all public access" ON student_practice_progress'), 'SQL Faza 4: blochează accesul public RLS pe student_practice_progress');
+        assert(phase4Sql.includes('idx_results_student_created') && phase4Sql.includes('idx_assigned_tests_student_status') && phase4Sql.includes('idx_questions_cat_subcat'), 'SQL Faza 4: creează indexurile de performanță pe results, assigned_tests și questions');
+
+        // f) Admin CMS modularization, combined classic-script parse & lazy-rendering checks
+        const adminHtml = fs.readFileSync(path.resolve(__dirname, '../public/admin.html'), 'utf8');
+        const adminScripts = [
+            'public/assets/js/admin.js',
+            'public/assets/js/admin/results.js',
+            'public/assets/js/admin/questions.js',
+            'public/assets/js/admin/waiting.js',
+            'public/assets/js/admin/students.js',
+            'public/assets/js/admin/situatie.js',
+            'public/assets/js/admin/leads.js',
+            'public/assets/js/admin/presets.js',
+            'public/assets/js/admin/init.js'
+        ];
+        let combinedAdminCode = '';
+        for (const relPath of adminScripts) {
+            const fullPath = path.resolve(__dirname, '..', relPath);
+            assert(fs.existsSync(fullPath), `Admin modular: fișierul ${relPath} există`);
+            const webPath = relPath.replace(/^public\//, '');
+            assert(adminHtml.includes(webPath), `admin.html încarcă modulul ${webPath}`);
+            combinedAdminCode += '\n;\n' + fs.readFileSync(fullPath, 'utf8');
+        }
+        let combinedParseOk = false;
+        try {
+            new Function(combinedAdminCode);
+            combinedParseOk = true;
+        } catch (e) {
+            combinedParseOk = false;
+        }
+        assert(combinedParseOk, 'Admin modular: toate cele 9 scripturi clasice parsează împreună fără erori de sintaxă sau redeclarări let/const');
+
+        const adminQuestionsJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin/questions.js'), 'utf8');
+        assert(adminQuestionsJs.includes('lazySubcategoryQuestions') && adminQuestionsJs.includes('data-rendered='), 'Admin questions.js: implementează lazy-rendering per subcategorie la expandare');
+
+        const netlifyTomlContent = fs.readFileSync(path.resolve(__dirname, '../netlify.toml'), 'utf8');
+        assert(netlifyTomlContent.includes('path = "/assets/js/admin/*"'), 'netlify.toml: protejează prin Edge Function toate modulele /assets/js/admin/*');
+
+        // g) Phase 5 permanent guardrails scripts
+        assert(fs.existsSync(path.resolve(__dirname, 'lint-questions-db.py')), 'Guardrail Faza 5: scripts/lint-questions-db.py există');
+        assert(fs.existsSync(path.resolve(__dirname, 'verify-e2e-rendering.js')), 'Guardrail Faza 5: scripts/verify-e2e-rendering.js există');
+        const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
+        assert(pkgJson.scripts && pkgJson.scripts['lint:db'] && pkgJson.scripts['verify:e2e'], 'package.json: definește scripturile permanente lint:db și verify:e2e');
+
+        // h) Admin login loop & backend audit regression checks
+        const fetchQuestionsMod = require('../netlify/functions/fetch-questions');
+        const jwtLib = require('jsonwebtoken');
+        const liveAdminSecret = utils.getLiveEnv('ADMIN_SECRET', process.env.ADMIN_SECRET || 'dummy-admin-secret');
+        const adminCookieHeader = `admin_token=${jwtLib.sign({ role: 'admin' }, liveAdminSecret, { expiresIn: '1h' })}`;
+        const origFetchAudit = global.fetch;
+        try {
+            global.fetch = async (url) => {
+                if (url.includes('select=id,exam_type') || url.includes('select=id,category,subcategory,exam_type')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => [
+                            { id: 1, exam_type: 'Initial,Poli' },
+                            { id: 2, exam_type: 'BAC' },
+                            { id: 3, exam_type: 'Academie' }
+                        ]
+                    };
+                }
+                if (url.includes('id=in.(500,12)')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => [
+                            { id: 12, difficulty: 'easy', type: 'grila', text: 'Q12', options_json: ['A', 'B'], correct_index: 1, hint: 'H12', exam_type: 'Poli' },
+                            { id: 500, difficulty: 'hard', type: 'grila', text: 'Q500', options_json: ['A', 'B'], correct_index: 0, hint: 'H500', exam_type: 'BAC' }
+                        ]
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => Array.from({ length: 35 }, (_, i) => ({
+                        id: i + 1,
+                        difficulty: i % 3 === 0 ? 'easy' : (i % 3 === 1 ? 'medium' : 'hard'),
+                        type: 'grila',
+                        text: `Init ${i + 1}`,
+                        options_json: ['A', 'B', 'C', 'D'],
+                        correct_index: 0,
+                        hint: 'Secret hint',
+                        exam_type: 'Initial'
+                    }))
+                };
+            };
+
+            // 1) Admin cookie requesting ?type=counts WITHOUT ?admin=true succeeds (fixes /admin.html 401 redirect loop)
+            const rCountsCookie = await fetchQuestionsMod.handler({
+                httpMethod: 'GET',
+                headers: { cookie: adminCookieHeader },
+                queryStringParameters: { type: 'counts' }
+            });
+            assertEqual(rCountsCookie.statusCode, 200, 'fetch-questions: ?type=counts cu cookie admin_token valid (fără ?admin=true) returnează 200');
+            const countsBody = JSON.parse(rCountsCookie.body);
+            assertEqual(countsBody.total, 3, 'fetch-questions: ?type=counts returnează totalul corect');
+
+            // 2) Admin cookie requesting ?ids=500,12 WITHOUT ?admin=true returns ONLY [500, 12] in order with correct_index
+            const rAdminIds = await fetchQuestionsMod.handler({
+                httpMethod: 'GET',
+                headers: { cookie: adminCookieHeader },
+                queryStringParameters: { ids: '500,12' }
+            });
+            assertEqual(rAdminIds.statusCode, 200, 'fetch-questions: ?ids=500,12 cu cookie admin_token valid returnează 200');
+            const adminIdsBody = JSON.parse(rAdminIds.body);
+            assertDeepEqual(adminIdsBody.map(q => q.id), [500, 12], 'fetch-questions: ?ids=500,12 cu admin_token returnează DOAR subsetul cerut în ordine');
+            assertEqual(adminIdsBody[0].correct_index, 0, 'fetch-questions: ?ids=500,12 cu admin_token include correct_index');
+
+            // 3) Admin visiting Student SPA public ?type=initial in same browser does NOT leak correct_index or hints
+            const rAdminPublicInit = await fetchQuestionsMod.handler({
+                httpMethod: 'GET',
+                headers: { cookie: adminCookieHeader },
+                queryStringParameters: { type: 'initial' }
+            });
+            assertEqual(rAdminPublicInit.statusCode, 200, 'fetch-questions: ?type=initial cu cookie admin_token în același browser returnează 200');
+            const adminPubList = JSON.parse(rAdminPublicInit.body);
+            assert(adminPubList.every(q => q.hint === null && q.correct_index === undefined), 'fetch-questions: ?type=initial nu scurge hint/correct_index chiar dacă există cookie admin_token');
+        } finally {
+            global.fetch = origFetchAudit;
+        }
+
+        // Static & structural regressions for audit bugs #2–#6
+        const deleteResultSrc = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/delete-result.js'), 'utf8');
+        assert(deleteResultSrc.includes('deleteAssignedProgress('), 'delete-result.js: folosește deleteAssignedProgress pentru a curăța și assigned_test_progress');
+
+        const fetchResultsSrc = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/fetch-results.js'), 'utf8');
+        assert(fetchResultsSrc.includes('fetchAllSupabaseRows(') && !fetchResultsSrc.includes('limit=2000'), 'fetch-results.js: folosește paginare fetchAllSupabaseRows în loc de limit=2000');
+
+        const manageAssignedSrc = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/manage-assigned-tests.js'), 'utf8');
+        assert(!manageAssignedSrc.includes('for (const d of (res.details_json || []))'), 'manage-assigned-tests.js: regenerate folosește buildStudentQuestionStatus + practice progress');
+
+        for (const fnFile of ['auth-student.js', 'update-phone.js', 'manage-questions.js']) {
+            const src = fs.readFileSync(path.resolve(__dirname, '../netlify/functions', fnFile), 'utf8');
+            assert(src.includes("utils.getLiveEnv('SUPABASE_URL'"), `${fnFile}: folosește utils.getLiveEnv pentru SUPABASE_URL`);
+            assert(src.includes("utils.getLiveEnv('SUPABASE_SERVICE_KEY'"), `${fnFile}: folosește utils.getLiveEnv pentru SUPABASE_SERVICE_KEY`);
+        }
+        const manageQuestionsSrc = fs.readFileSync(path.resolve(__dirname, '../netlify/functions/manage-questions.js'), 'utf8');
+        assert(manageQuestionsSrc.includes("require('./_taxonomy')") && !manageQuestionsSrc.includes('const validCategories ='), 'manage-questions.js: folosește CANONICAL_TAXONOMY din _taxonomy.js fără duplicare');
+
+        assert(netlifyTomlContent.includes('from = "/admin/"') && netlifyTomlContent.includes('path = "/admin/"'), 'netlify.toml: redirecționează și protejează /admin/ prin Edge Function');
+
+        const adminCoreSrc = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin.js'), 'utf8');
+        assert(adminCoreSrc.includes('isAdminSessionRedirecting'), 'admin.js: previne furtuna de toast-uri/redirecturi concurente pe 401');
+
+        const adminLoginHtml = fs.readFileSync(path.resolve(__dirname, '../public/admin-login.html'), 'utf8');
+        assert(adminLoginHtml.includes("credentials: 'same-origin'") && adminLoginHtml.includes('.json().catch('), 'admin-login.html: trimite credentials same-origin și parsează sigur erorile non-JSON');
+
+        // i) ContentRenderer: isCodeOption clasifică după conținut (nu forțează numere/text pe type="code")
+        const rendererMod = require('../public/assets/js/content-renderer');
+        assert(!rendererMod.isCodeOption('10', 'code'), 'ContentRenderer: numărul "10" pe type="code" NU este clasificat ca opțiune de cod');
+        assert(!rendererMod.isCodeOption('Eroare', 'code'), 'ContentRenderer: textul "Eroare" pe type="code" NU este clasificat ca opțiune de cod');
+        assert(!rendererMod.isCodeOption('$\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$', 'code'), 'ContentRenderer: matricea KaTeX NU este clasificată ca opțiune de cod');
+        assert(rendererMod.isCodeOption('i < j', 'code'), 'ContentRenderer: expresia "i < j" este clasificată ca opțiune de cod');
+        assert(rendererMod.isCodeOption('cout << "Salut";', 'grid'), 'ContentRenderer: instrucțiunea C++ este clasificată ca opțiune de cod');
+    }
+
+    // ========================================================================
+    // SUITE 14: Faza 1 - Regresii Securitate, Integritate & Hotfix-uri Critice
+    // ========================================================================
+    logSuite('Faza 1: Regresii Securitate, Integritate & Hotfix-uri Critice');
+    {
+        const origFetch = global.fetch;
+        const origUrl = process.env.SUPABASE_URL;
+        const origKey = process.env.SUPABASE_SERVICE_KEY;
+        const origJwt = process.env.JWT_SECRET;
+        const origAdmin = process.env.ADMIN_SECRET;
+        const jwtLib = require('jsonwebtoken');
+
+        process.env.SUPABASE_URL = 'https://mock-phase1.supabase.co';
+        process.env.SUPABASE_SERVICE_KEY = 'mock-phase1-service-key';
+        process.env.JWT_SECRET = process.env.JWT_SECRET || 'mock-phase1-jwt-secret';
+        process.env.ADMIN_SECRET = process.env.ADMIN_SECRET || 'mock-phase1-admin-secret';
+        const effJwt = utils.getLiveEnv('JWT_SECRET', process.env.JWT_SECRET);
+        const effAdmin = utils.getLiveEnv('ADMIN_SECRET', process.env.ADMIN_SECRET);
+
+        try {
+            // 1. getClientIp prefers Netlify header over spoofable CF-Connecting-IP
+            const ipFromNf = utils.getClientIp({
+                headers: {
+                    'cf-connecting-ip': '1.2.3.4',
+                    'x-nf-client-connection-ip': '198.51.100.77',
+                    'x-forwarded-for': '9.9.9.9'
+                }
+            });
+            assertEqual(ipFromNf, '198.51.100.77', '_utils getClientIp: prioritizează x-nf-client-connection-ip față de cf-connecting-ip');
+
+            // 2. isStudentSubscriptionActive rejects mismatched hashPrefix and malformed expires_at
+            global.fetch = async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$realhash' }])
+            });
+            const activeValid = await utils.isStudentSubscriptionActive(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, 'elev.p1', '$scrypt$aaaaaaa');
+            const activeRevoked = await utils.isStudentSubscriptionActive(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, 'elev.p1', '$scrypt$bbbbbbb');
+            assert(activeValid, '_utils isStudentSubscriptionActive: acceptă hashPrefix valid');
+            assert(!activeRevoked, '_utils isStudentSubscriptionActive: revocă JWT dacă hashPrefix nu corespunde (după reset parolă)');
+
+            global.fetch = async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ([{ expires_at: '2035-99-99', password: '$scrypt$aaaaaaa$realhash' }])
+            });
+            const activeMalformed = await utils.isStudentSubscriptionActive(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, 'elev.p1');
+            assert(!activeMalformed, '_utils isStudentSubscriptionActive: fail-closed pe dată expires_at malformată');
+
+            // 3. manage-practice: student cannot leak pending homework correctAnswer/hint via include_assigned=true
+            const managePracticeMod = require('../netlify/functions/manage-practice');
+            const studentTok = jwtLib.sign({ username: 'elev.p1' }, effJwt);
+            global.fetch = async (url) => {
+                if (url.includes('/questions?')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 77, category: 'Fundamente', subcategory: 'Pseudocod', text: 'Tema Q', options_json: ['A', 'B'], correct_index: 1, hint: 'Secret hint' }]) };
+                }
+                if (url.includes('/assigned_tests?')) {
+                    return { ok: true, status: 200, json: async () => ([{ questions_ids: [77] }]) };
+                }
+                if (url.includes('/student_practice_progress')) {
+                    return { ok: true, status: 200, json: async () => ([]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resLeakStudent = await managePracticeMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + studentTok },
+                queryStringParameters: { action: 'get_student_practice_details', student_username: 'elev.p1', include_assigned: 'true', category: 'all' }
+            });
+            const bodyLeakStudent = JSON.parse(resLeakStudent.body);
+            assertEqual(resLeakStudent.statusCode, 200, 'manage-practice include_assigned (student): returnează 200');
+            assertEqual((bodyLeakStudent.details || []).length, 0, 'manage-practice include_assigned (student): NU returnează întrebările din tema pending și NU scurge baremul');
+
+            const resLeakAdmin = await managePracticeMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': effAdmin },
+                queryStringParameters: { action: 'get_student_practice_details', student_username: 'elev.p1', include_assigned: 'true', category: 'all' }
+            });
+            const bodyLeakAdmin = JSON.parse(resLeakAdmin.body);
+            assertEqual((bodyLeakAdmin.details || []).length, 1, 'manage-practice include_assigned (admin): permite în continuare vizualizarea temelor pending pentru admin');
+
+            // 4. manage-practice: sync_coverage never downgrades an alreadyMastered ID into wrong_answers
+            let savedCoverageRow = null;
+            global.fetch = async (url, opts) => {
+                if (url.includes('/student_practice_progress') && (!opts || !opts.method || opts.method === 'GET')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 1, student_username: 'elev.p1', mastered_ids: [42], wrong_answers: [] }]) };
+                }
+                if (url.includes('/student_practice_progress') && opts && opts.method === 'POST') {
+                    savedCoverageRow = JSON.parse(opts.body);
+                    return { ok: true, status: 201, json: async () => ([savedCoverageRow]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resNoDowngrade = await managePracticeMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok },
+                body: JSON.stringify({
+                    action: 'sync_coverage',
+                    student_username: 'elev.p1',
+                    newly_mastered_ids: [],
+                    wrong_answers: [{ id: 42, studentAnswer: 0 }]
+                })
+            });
+            assertEqual(resNoDowngrade.statusCode, 200, 'manage-practice sync_coverage (no downgrade): returnează 200');
+            assertEqual((savedCoverageRow.wrong_answers || []).length, 0, 'manage-practice sync_coverage: NU retrogradază o întrebare deja stăpânită (id 42) în wrong_answers');
+
+            // 5. save-result: rejects 1-question intermediar, foreign assigned_test_id (403), and mismatched assigned question_ids (409)
+            const saveResMod = require('../netlify/functions/save-result');
+            const srIpBase = '203.0.113.';
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash' }]) };
+                }
+                if (url.includes('/questions')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: 1, category: 'Fundamente', difficulty: 'easy', text: 'Q1', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' }]) };
+                }
+                if (url.includes('/assigned_tests?')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: '11111111-1111-1111-1111-111111111111', student_username: 'alt.elev', status: 'pending', questions_ids: [1, 2] }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resShortQuiz = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': srIpBase + '1' },
+                body: JSON.stringify({
+                    student_username: 'elev.p1',
+                    test_type: 'intermediar',
+                    exam_type: 'Diverse',
+                    question_ids: [1],
+                    answers_json: [0],
+                    time_taken_ms: 10000
+                })
+            });
+            assertEqual(resShortQuiz.statusCode, 400, 'save-result: respinge testul intermediar scurtat la 1 întrebare (400)');
+
+            const resForeignHw = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': srIpBase + '2' },
+                body: JSON.stringify({
+                    student_username: 'elev.p1',
+                    test_type: 'tema',
+                    exam_type: 'Diverse',
+                    assigned_test_id: '11111111-1111-1111-1111-111111111111',
+                    question_ids: [1, 2],
+                    answers_json: [0, 0],
+                    time_taken_ms: 10000
+                })
+            });
+            assertEqual(resForeignHw.statusCode, 403, 'save-result: respinge IDOR pe tema asignată altui elev (403)');
+
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash' }]) };
+                }
+                if (url.includes('/assigned_tests?')) {
+                    return { ok: true, status: 200, json: async () => ([{ id: '22222222-2222-2222-2222-222222222222', student_username: 'elev.p1', status: 'pending', questions_ids: [1, 2] }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resMismatchHw = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': srIpBase + '3' },
+                body: JSON.stringify({
+                    student_username: 'elev.p1',
+                    test_type: 'tema',
+                    exam_type: 'Diverse',
+                    assigned_test_id: '22222222-2222-2222-2222-222222222222',
+                    question_ids: [1, 99],
+                    answers_json: [0, 0],
+                    time_taken_ms: 10000
+                })
+            });
+            assertEqual(resMismatchHw.statusCode, 409, 'save-result: respinge tema cu set de întrebări modificat (409)');
+
+            // 6. manage-waiting-questions: approve_all deletes ONLY id=in.(...) (never id=gt.0) and rejects NaN correct_index
+            const manageWaitingMod = require('../netlify/functions/manage-waiting-questions');
+            const deleteUrls = [];
+            global.fetch = async (url, opts) => {
+                if (url.includes('/waiting_questions') && (!opts || !opts.method || opts.method === 'GET')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ([
+                            { id: 10, difficulty: 'easy', type: 'grid', category: 'Fundamente', subcategory: 'Pseudocod', exam_type: 'Diverse', text: 'W1', options_json: ['A', 'B'], correct_index: 0 },
+                            { id: 11, difficulty: 'easy', type: 'grid', category: 'Fundamente', subcategory: 'Pseudocod', exam_type: 'Poli', text: 'W2', options_json: ['A', 'B'], correct_index: 1 }
+                        ])
+                    };
+                }
+                if (url.includes('/questions') && opts && opts.method === 'POST') {
+                    return { ok: true, status: 201, json: async () => ([{ id: 500 }, { id: 501 }]) };
+                }
+                if (url.includes('/waiting_questions') && opts && opts.method === 'DELETE') {
+                    deleteUrls.push(url);
+                    return { ok: true, status: 204, text: async () => '' };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resApproveAll = await manageWaitingMod.handler({
+                httpMethod: 'POST',
+                headers: { 'x-admin-token': effAdmin },
+                body: JSON.stringify({ action: 'approve_all' })
+            });
+            assertEqual(resApproveAll.statusCode, 200, 'manage-waiting-questions approve_all: aprobă rândurile valide (200)');
+            assert(deleteUrls.length === 1 && deleteUrls[0].includes('id=in.(10,11)') && !deleteUrls[0].includes('id=gt.0'), 'manage-waiting-questions approve_all: șterge DOAR ID-urile aprobate id=in.(10,11), nu id=gt.0');
+
+            global.fetch = async (url, opts) => {
+                if (url.includes('/waiting_questions') && (!opts || !opts.method || opts.method === 'GET')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ([
+                            { id: 12, difficulty: 'easy', type: 'grid', category: 'Fundamente', subcategory: 'Pseudocod', exam_type: 'Diverse', text: 'Bad', options_json: ['A', 'B'], correct_index: 'not-a-number' }
+                        ])
+                    };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resBadWaiting = await manageWaitingMod.handler({
+                httpMethod: 'POST',
+                headers: { 'x-admin-token': effAdmin },
+                body: JSON.stringify({ action: 'approve_all' })
+            });
+            assertEqual(resBadWaiting.statusCode, 400, 'manage-waiting-questions approve_all: respinge correct_index NaN (400)');
+
+            // 7. Phase 2: fetch-results summary=true uses lightweight category_stats_json without downloading details_json
+            const fetchResultsMod = require('../netlify/functions/fetch-results');
+            let fetchedResultsSelectUrl = '';
+            global.fetch = async (url) => {
+                fetchedResultsSelectUrl = url;
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ([{
+                        id: 501,
+                        student_username: 'elev.p1',
+                        score: 80,
+                        total_points: 100,
+                        test_type: 'intermediar:Poli',
+                        is_discussed: false,
+                        category_stats_json: { Fundamente: { seen: 2, correct: 2 } }
+                    }])
+                };
+            };
+            const resSummaryLight = await fetchResultsMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': effAdmin },
+                queryStringParameters: { summary: 'true' }
+            });
+            assertEqual(resSummaryLight.statusCode, 200, 'Phase 2 fetch-results summary=true: returnează 200');
+            assert(!fetchedResultsSelectUrl.includes('details_json') && fetchedResultsSelectUrl.includes('category_stats_json'), 'Phase 2 fetch-results summary=true: NU descarcă details_json, folosește category_stats_json');
+            const sumRows = JSON.parse(resSummaryLight.body);
+            assertDeepEqual(sumRows[0].category_stats, { Fundamente: { seen: 2, correct: 2 } }, 'Phase 2 fetch-results summary=true: mapează category_stats_json -> category_stats');
+
+            // 8. Phase 2: manage-assigned-tests supports ?status=pending filter for Admin
+            const manageAssignedMod = require('../netlify/functions/manage-assigned-tests');
+            let assignedFetchUrl = '';
+            global.fetch = async (url) => {
+                if (url.includes('/assigned_tests?')) assignedFetchUrl = url;
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resPendingFilter = await manageAssignedMod.handler({
+                httpMethod: 'GET',
+                headers: { 'x-admin-token': effAdmin },
+                queryStringParameters: { status: 'pending' }
+            });
+            assertEqual(resPendingFilter.statusCode, 200, 'Phase 2 manage-assigned-tests ?status=pending: returnează 200');
+            assert(assignedFetchUrl.includes('status=eq.pending'), 'Phase 2 manage-assigned-tests ?status=pending: filtrează la nivel SQL doar temele pending');
+
+            // 9. Phase 4: Pedagogical Daily Adaptive Test (Zilnic)
+            // Student strong (>85%) in 4 chapters, weak (0%) in Grafuri si Arbori, with a past wrong HARD question (id 201),
+            // unseen easy/medium/hard in Grafuri si Arbori, and old mastered questions in other chapters.
+            const fetchQMod = require('../netlify/functions/fetch-questions');
+            const zilnicQuestions = [
+                // Past wrong: 1 hard in Grafuri si Arbori (id 201), 1 medium in Fundamente (id 202)
+                { id: 201, category: 'Grafuri si Arbori', subcategory: 'Arbori', difficulty: 'hard', type: 'grid', text: 'Wrong Hard', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 202, category: 'Fundamente', subcategory: 'Pseudocod', difficulty: 'medium', type: 'grid', text: 'Wrong Med', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                // Unseen in weak Grafuri si Arbori: easy, medium, hard
+                { id: 210, category: 'Grafuri si Arbori', subcategory: 'Arbori', difficulty: 'easy', type: 'grid', text: 'Unseen Easy GA', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 211, category: 'Grafuri si Arbori', subcategory: 'Grafuri orientate', difficulty: 'medium', type: 'grid', text: 'Unseen Med GA', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 212, category: 'Grafuri si Arbori', subcategory: 'Grafuri neorientate', difficulty: 'hard', type: 'grid', text: 'Unseen Hard GA', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                // Unseen in other chapters
+                { id: 220, category: 'Fundamente', subcategory: 'Complexitati', difficulty: 'medium', type: 'grid', text: 'Unseen Med F', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 221, category: 'Organizarea Datelor', subcategory: 'Vectori', difficulty: 'medium', type: 'grid', text: 'Unseen Med OD', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 222, category: 'Subprograme', subcategory: 'Recursivitate', difficulty: 'medium', type: 'grid', text: 'Unseen Med S', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                // Old mastered questions (spaced retention)
+                { id: 230, category: 'Fundamente', subcategory: 'Operatori si expresii', difficulty: 'easy', type: 'grid', text: 'Mastered F', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 231, category: 'Organizarea Datelor', subcategory: 'Matrice', difficulty: 'easy', type: 'grid', text: 'Mastered OD', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 232, category: 'Subprograme', subcategory: 'Transmitere prin valoare', difficulty: 'easy', type: 'grid', text: 'Mastered S', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' },
+                { id: 233, category: 'Backtracking', subcategory: 'Teorie si aplicare practica', difficulty: 'easy', type: 'grid', text: 'Mastered BT', options_json: ['A', 'B'], correct_index: 0, exam_type: 'Diverse' }
+            ];
+            const pastTestHistory = [
+                {
+                    test_type: 'intermediar:Diverse',
+                    created_at: '2026-01-01T10:00:00Z',
+                    details_json: [
+                        { id: 230, category: 'Fundamente', isCorrect: true },
+                        { id: 231, category: 'Organizarea Datelor', isCorrect: true },
+                        { id: 232, category: 'Subprograme', isCorrect: true },
+                        { id: 233, category: 'Backtracking', isCorrect: true },
+                        { id: 201, category: 'Grafuri si Arbori', isCorrect: false },
+                        { id: 202, category: 'Fundamente', isCorrect: false }
+                    ]
+                }
+            ];
+            // Add extra mastered records in non-weak cats so overall accuracy > 85%
+            for (let k = 0; k < 20; k++) {
+                pastTestHistory[0].details_json.push({ id: 900 + k, category: 'Fundamente', isCorrect: true });
+            }
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash' }]) };
+                }
+                if (url.includes('/questions?')) {
+                    return { ok: true, status: 200, json: async () => zilnicQuestions };
+                }
+                if (url.includes('/results?')) {
+                    return { ok: true, status: 200, json: async () => pastTestHistory };
+                }
+                if (url.includes('/student_practice_progress')) {
+                    return { ok: true, status: 200, json: async () => [] };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resZilnic = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + studentTok },
+                queryStringParameters: { type: 'intermediar', examType: 'Zilnic', username: 'elev.p1' }
+            });
+            assertEqual(resZilnic.statusCode, 200, 'Phase 4 Zilnic pedagogic: returnează 200');
+            const zilnicPicked = JSON.parse(resZilnic.body);
+            const zilnicIds = zilnicPicked.map(q => q.id);
+            assertEqual(zilnicPicked.length, 10, 'Phase 4 Zilnic pedagogic: selectează exact 10 întrebări');
+            assert(zilnicIds.includes(201) && zilnicIds.includes(202), 'Phase 4 Zilnic pedagogic: include întrebările greșite anterioare (inclusiv HARD 201, nefiltrată global)');
+            assert(zilnicIds.includes(210) && zilnicIds.includes(211) && !zilnicIds.includes(212), 'Phase 4 Zilnic pedagogic: aplică ZPD pe capitolul slab (alege easy/medium 210,211, evită zidul hard 212)');
+            assert(zilnicIds.some(id => [230, 231, 232, 233].includes(id)), 'Phase 4 Zilnic pedagogic: include întrebări vechi stăpânite pentru retenție spațiată');
+
+            // 10. Phase 4: save-result returns hints for assigned homework ('tema') but NOT for 'initial'
+            global.fetch = async (url, opts) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash', phone_number: '0712345678' }]) };
+                }
+                if (url.includes('/assigned_tests?')) {
+                    if (opts && opts.method === 'PATCH') {
+                        return { ok: true, status: 200, json: async () => ([{ id: '33333333-3333-3333-3333-333333333333', status: 'completed' }]) };
+                    }
+                    return { ok: true, status: 200, json: async () => ([{ id: '33333333-3333-3333-3333-333333333333', student_username: 'elev.p1', status: 'pending', questions_ids: [1, 2] }]) };
+                }
+                if (url.includes('/questions?')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ([
+                            { id: 1, category: 'Fundamente', difficulty: 'easy', text: 'Q1', options_json: ['A', 'B'], correct_index: 0, hint: 'Hint Tema 1', exam_type: 'Diverse' },
+                            { id: 2, category: 'Fundamente', difficulty: 'easy', text: 'Q2', options_json: ['A', 'B'], correct_index: 1, hint: 'Hint Tema 2', exam_type: 'Diverse' }
+                        ])
+                    };
+                }
+                if (url.includes('/results') && opts && opts.method === 'POST') {
+                    return { ok: true, status: 201, json: async () => ([{ id: 777 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resHwHint = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': srIpBase + '9' },
+                body: JSON.stringify({
+                    student_username: 'elev.p1',
+                    test_type: 'tema',
+                    exam_type: 'Diverse',
+                    assigned_test_id: '33333333-3333-3333-3333-333333333333',
+                    question_ids: [1, 2],
+                    answers_json: [0, 0],
+                    time_taken_ms: 12000
+                })
+            });
+            assertEqual(resHwHint.statusCode, 201, 'Phase 4 save-result tema: salvare validă returnează 201');
+            const hwHintBody = JSON.parse(resHwHint.body);
+            assertEqual(hwHintBody.evaluatedDetails[0].hint, 'Hint Tema 1', 'Phase 4 save-result tema: include hint-ul pentru review imediat al temei');
+
+            // 11. _studentHistory normalized upserts always lowercase student_username
+            const studentHistMod = require('../netlify/functions/_studentHistory');
+            const upsertBodies = [];
+            global.fetch = async (url, opts) => {
+                if (opts && opts.method === 'POST') {
+                    upsertBodies.push({ url, body: JSON.parse(opts.body) });
+                    return { ok: true, status: 201, json: async () => ([]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            await studentHistMod.saveStudentPracticeProgress(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
+                studentUsername: 'Tudor.Test',
+                masteredIds: [1],
+                wrongAnswers: [],
+                totalPoints: 10
+            });
+            await studentHistMod.upsertAssignedProgress(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
+                studentUsername: 'Tudor.Test',
+                assignedTestId: '44444444-4444-4444-4444-444444444444',
+                answersJson: [0],
+                currentIndex: 0,
+                timeTakenMs: 5000,
+                questionsOrder: [1]
+            });
+            assertEqual(upsertBodies[0].body.student_username, 'tudor.test', '_studentHistory saveStudentPracticeProgress: normalizează student_username la lowercase');
+            assertEqual(upsertBodies[1].body.student_username, 'tudor.test', '_studentHistory upsertAssignedProgress: normalizează student_username la lowercase');
+
+            // 12. AFT Sibiu 9-slot blueprint (fetch-questions.js with examType=Academie)
+            const aftBank = [
+                { id: 1001, category: 'Fundamente', subcategory: 'Operatori si expresii', difficulty: 'easy', exam_type: 'Academie', text: 'Op1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1002, category: 'Fundamente', subcategory: 'Operatori si expresii', difficulty: 'medium', exam_type: 'Academie', text: 'Op2', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1003, category: 'Fundamente', subcategory: 'Operatori si expresii', difficulty: 'hard', exam_type: 'Academie', text: 'Op3', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1004, category: 'Fundamente', subcategory: 'Structuri de control', difficulty: 'easy', exam_type: 'Academie', text: 'SC1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1005, category: 'Fundamente', subcategory: 'Pseudocod', difficulty: 'medium', exam_type: 'Academie', text: 'Pseudo1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1006, category: 'Fundamente', subcategory: 'Pseudocod', difficulty: 'easy', exam_type: 'Academie', text: 'Pseudo2', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1007, category: 'Organizarea Datelor', subcategory: 'Structuri de date (struct)', difficulty: 'easy', exam_type: 'Academie', text: 'Struct1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1008, category: 'Organizarea Datelor', subcategory: 'Vectori', difficulty: 'medium', exam_type: 'Academie', text: 'Vec1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1009, category: 'Organizarea Datelor', subcategory: 'Matrice', difficulty: 'medium', exam_type: 'Academie', text: 'Mat1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1010, category: 'Organizarea Datelor', subcategory: 'Siruri de caractere', difficulty: 'easy', exam_type: 'Academie', text: 'Sir1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1011, category: 'Subprograme', subcategory: 'Recursivitate', difficulty: 'medium', exam_type: 'Academie', text: 'Rec1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1012, category: 'Subprograme', subcategory: 'Transmitere prin valoare', difficulty: 'easy', exam_type: 'Academie', text: 'Val1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1013, category: 'Subprograme', subcategory: 'Transmitere prin referinta', difficulty: 'medium', exam_type: 'Academie', text: 'Ref1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1014, category: 'Backtracking', subcategory: 'Teorie si aplicare practica', difficulty: 'medium', exam_type: 'Academie', text: 'Bkt1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1015, category: 'Grafuri si Arbori', subcategory: 'Grafuri neorientate', difficulty: 'medium', exam_type: 'Academie', text: 'Gn1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1016, category: 'Grafuri si Arbori', subcategory: 'Arbori', difficulty: 'hard', exam_type: 'Academie', text: 'Arb1', options_json: ['A', 'B'], correct_index: 0 },
+                { id: 1017, category: 'Grafuri si Arbori', subcategory: 'Grafuri orientate', difficulty: 'easy', exam_type: 'Academie', text: 'Go1', options_json: ['A', 'B'], correct_index: 0 }
+            ];
+            let aftMockHistory = [];
+            let aftMockBank = aftBank;
+            global.fetch = async (url) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash', phone_number: '0712345678' }]) };
+                }
+                if (url.includes('/questions?')) {
+                    return { ok: true, status: 200, json: async () => aftMockBank };
+                }
+                if (url.includes('/results?')) {
+                    return { ok: true, status: 200, json: async () => aftMockHistory };
+                }
+                if (url.includes('/student_practice_progress')) {
+                    return { ok: true, status: 200, json: async () => [] };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            let allAftRunsValid = true;
+            for (let run = 0; run < 10; run++) {
+                const resAft = await fetchQMod.handler({
+                    httpMethod: 'GET',
+                    headers: { authorization: 'Bearer ' + studentTok },
+                    queryStringParameters: { type: 'intermediar', examType: 'Academie', username: 'elev.p1' }
+                });
+                if (resAft.statusCode !== 200) { allAftRunsValid = false; break; }
+                const picked = JSON.parse(resAft.body);
+                const uniq = new Set(picked.map(q => q.id));
+                const countSub = (s) => picked.filter(q => q.subcategory === s).length;
+                const countCat = (c) => picked.filter(q => q.category === c).length;
+                const orgOthers = countSub('Vectori') + countSub('Matrice') + countSub('Siruri de caractere');
+                if (
+                    picked.length !== 9 ||
+                    uniq.size !== 9 ||
+                    countSub('Pseudocod') !== 1 ||
+                    countSub('Structuri de date (struct)') !== 1 ||
+                    countSub('Teorie si aplicare practica') !== 1 ||
+                    countCat('Subprograme') !== 1 ||
+                    countCat('Grafuri si Arbori') !== 1 ||
+                    countSub('Operatori si expresii') < 1 ||
+                    countCat('Organizarea Datelor') !== 3 ||
+                    orgOthers !== 2
+                ) {
+                    allAftRunsValid = false;
+                    break;
+                }
+            }
+            assert(allAftRunsValid, 'AFT 9-slot blueprint: 10/10 rulări respectă exact structura de 9 sloturi oficiale AFT (fără duplicate)');
+
+            // Verify Slot 7 includes Transmitere prin referinta when Recursivitate & Valoare are already mastered
+            aftMockHistory = [
+                {
+                    test_type: 'intermediar:Academie',
+                    created_at: '2026-12-01T10:00:00Z',
+                    details_json: [
+                        { id: 1011, category: 'Subprograme', isCorrect: true },
+                        { id: 1012, category: 'Subprograme', isCorrect: true }
+                    ]
+                }
+            ];
+            const resAftRef = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + studentTok },
+                queryStringParameters: { type: 'intermediar', examType: 'Academie', username: 'elev.p1' }
+            });
+            const aftRefPicked = JSON.parse(resAftRef.body);
+            assert(aftRefPicked.some(q => q.id === 1013 && q.subcategory === 'Transmitere prin referinta'), 'AFT Slot 7: include Transmitere prin referinta când celelalte subprograme sunt deja stăpânite');
+
+            // Verify safe fallback when a graph subcategory is missing
+            aftMockHistory = [];
+            aftMockBank = aftBank.filter(q => q.subcategory !== 'Grafuri orientate');
+            const resAftFallback = await fetchQMod.handler({
+                httpMethod: 'GET',
+                headers: { authorization: 'Bearer ' + studentTok },
+                queryStringParameters: { type: 'intermediar', examType: 'Academie', username: 'elev.p1' }
+            });
+            const aftFallbackPicked = JSON.parse(resAftFallback.body);
+            assertEqual(aftFallbackPicked.length, 9, 'AFT 9-slot fallback: returnează 9 întrebări chiar dacă lipsește Grafuri orientate');
+            assertEqual(aftFallbackPicked.filter(q => q.category === 'Grafuri si Arbori').length, 1, 'AFT 9-slot fallback: slotul 9 cade sigur pe altă subcategorie din Grafuri si Arbori');
+
+            // 13. save-result: tema:Academie with 9 items applies 10 pts din oficiu + 10 pts/correct item
+            const aftNineIds = [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009];
+            global.fetch = async (url, opts) => {
+                if (url.includes('/students')) {
+                    return { ok: true, status: 200, json: async () => ([{ expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash', phone_number: '0712345678' }]) };
+                }
+                if (url.includes('/assigned_tests?')) {
+                    if (opts && opts.method === 'PATCH') {
+                        return { ok: true, status: 200, json: async () => ([{ id: '55555555-5555-5555-5555-555555555555', status: 'completed' }]) };
+                    }
+                    return { ok: true, status: 200, json: async () => ([{ id: '55555555-5555-5555-5555-555555555555', student_username: 'elev.p1', status: 'pending', questions_ids: aftNineIds }]) };
+                }
+                if (url.includes('/questions?')) {
+                    return { ok: true, status: 200, json: async () => aftBank.slice(0, 9) };
+                }
+                if (url.includes('/results') && opts && opts.method === 'POST') {
+                    return { ok: true, status: 201, json: async () => ([{ id: 888 }]) };
+                }
+                return { ok: true, status: 200, json: async () => [] };
+            };
+            const resAftTema = await saveResMod.handler({
+                httpMethod: 'POST',
+                headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': '198.51.100.77' },
+                body: JSON.stringify({
+                    student_username: 'elev.p1',
+                    test_type: 'tema',
+                    exam_type: 'Academie',
+                    assigned_test_id: '55555555-5555-5555-5555-555555555555',
+                    question_ids: aftNineIds,
+                    answers_json: [0, 0, 0, 0, 0, 0, 0, 1, 1],
+                    time_taken_ms: 150000
+                })
+            });
+            assertEqual(resAftTema.statusCode, 201, 'AFT save-result tema:Academie (9 itemi): returnează 201');
+            const aftTemaBody = JSON.parse(resAftTema.body);
+            assertEqual(aftTemaBody.score, 80, 'AFT save-result tema:Academie (7/9 corecte): acordă 10p oficiu + 70p = 80');
+            assertEqual(aftTemaBody.totalPoints, 100, 'AFT save-result tema:Academie (9 itemi): totalPoints este 100');
+
+            // 14. Phase 5: AFT 9-slot competency map in admin situatie.js
+            const situatieSrc = fs.readFileSync(path.join(__dirname, '../public/assets/js/admin/situatie.js'), 'utf8');
+            assert(situatieSrc.includes('function buildAftCompetencyStats('), 'Phase 5 situatie.js: definește buildAftCompetencyStats');
+            assert(situatieSrc.includes('function renderAftCompetencyMap('), 'Phase 5 situatie.js: definește renderAftCompetencyMap');
+            assert(situatieSrc.includes('renderAftCompetencyMap(data.mastery)'), 'Phase 5 situatie.js: integrează harta AFT în loadAdminStudentCoverage');
+
+            const fnMatch = situatieSrc.match(/function buildAftCompetencyStats\(mastery\) \{[\s\S]*?\n\}/);
+            assert(Boolean(fnMatch), 'Phase 5 situatie.js: extrage corpul buildAftCompetencyStats pentru testare unitară');
+            if (fnMatch) {
+                const buildStats = new Function('mastery', `${fnMatch[0]}\nreturn buildAftCompetencyStats(mastery);`);
+                const sampleMastery = {
+                    'Fundamente': {
+                        subcategories: {
+                            'Operatori si expresii': { seen: 10, correct: 9 }, // 90% ready
+                            'Structuri de control': { seen: 0, correct: 0 },   // untouched
+                            'Pseudocod': { seen: 5, correct: 2 }               // 40% critical
+                        }
+                    },
+                    'Organizarea Datelor': {
+                        subcategories: {
+                            'Structuri de date (struct)': { seen: 4, correct: 3 }, // 75% warning
+                            'Vectori': { seen: 6, correct: 5 },                    // aggregated w/ Matrice => 7/10 = 70% warning
+                            'Matrice': { seen: 4, correct: 2 },
+                            'Siruri de caractere': { seen: 5, correct: 4 }         // 80% ready
+                        }
+                    },
+                    'Subprograme': {
+                        subcategories: {
+                            'Recursivitate': { seen: 4, correct: 1 },              // aggregated => 3/8 = 38% critical
+                            'Transmitere prin valoare': { seen: 2, correct: 1 },
+                            'Transmitere prin referinta': { seen: 2, correct: 1 }
+                        }
+                    },
+                    'Backtracking': {
+                        subcategories: {
+                            'Teorie si aplicare practica': { seen: 5, correct: 5 } // 100% ready
+                        }
+                    },
+                    'Grafuri si Arbori': {
+                        subcategories: {
+                            'Grafuri neorientate': { seen: 3, correct: 2 },        // aggregated => 4/5 = 80% ready
+                            'Arbori': { seen: 1, correct: 1 },
+                            'Grafuri orientate': { seen: 1, correct: 1 }
+                        }
+                    }
+                };
+                const stats = buildStats(sampleMastery);
+                assertEqual(stats.slots.length, 9, 'Phase 5 buildAftCompetencyStats: produce exact 9 sloturi');
+                assertEqual(stats.readyCount, 4, 'Phase 5 buildAftCompetencyStats: numără corect 4 sloturi pregătite (≥80%)');
+                assertEqual(stats.touchedCount, 8, 'Phase 5 buildAftCompetencyStats: numără corect 8 sloturi atinse');
+                const byKey = Object.fromEntries(stats.slots.map(s => [s.key, s]));
+                assertEqual(byKey.operatori.status, 'ready', 'Phase 5: Operatori 90% => ready');
+                assertEqual(byKey.control.status, 'untouched', 'Phase 5: Structuri de control 0 văzute => untouched');
+                assertEqual(byKey.control.percentage, null, 'Phase 5: Structuri de control 0 văzute => percentage null');
+                assertEqual(byKey.pseudocod.status, 'critical', 'Phase 5: Pseudocod 40% => critical');
+                assertEqual(byKey.tablouri.seen, 10, 'Phase 5: Vectori + Matrice agregat seen=10');
+                assertEqual(byKey.tablouri.correct, 7, 'Phase 5: Vectori + Matrice agregat correct=7');
+                assertEqual(byKey.tablouri.status, 'warning', 'Phase 5: Vectori + Matrice 70% => warning');
+                assertEqual(byKey.subprograme.seen, 8, 'Phase 5: Subprograme agregat seen=8 (include referință)');
+                assertEqual(byKey.subprograme.status, 'critical', 'Phase 5: Subprograme 38% => critical');
+                assertEqual(byKey.grafuri.correct, 4, 'Phase 5: Grafuri & Arbori agregat correct=4');
+                assertEqual(byKey.grafuri.status, 'ready', 'Phase 5: Grafuri & Arbori 80% => ready');
+            }
+        } finally {
+            global.fetch = origFetch;
+            if (origUrl !== undefined) process.env.SUPABASE_URL = origUrl; else delete process.env.SUPABASE_URL;
+            if (origKey !== undefined) process.env.SUPABASE_SERVICE_KEY = origKey; else delete process.env.SUPABASE_SERVICE_KEY;
+            if (origJwt !== undefined) process.env.JWT_SECRET = origJwt; else delete process.env.JWT_SECRET;
+            if (origAdmin !== undefined) process.env.ADMIN_SECRET = origAdmin; else delete process.env.ADMIN_SECRET;
+        }
     }
 
     // ========================================================================

@@ -83,7 +83,11 @@ async function runTudorLiveAudit() {
     const adminCss = fs.readFileSync(path.resolve(__dirname, '../public/assets/css/admin.css'), 'utf8');
     const quizJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/quiz.js'), 'utf8');
     const authJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/auth.js'), 'utf8');
-    const adminJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin.js'), 'utf8');
+    const adminModulesDir = path.resolve(__dirname, '../public/assets/js/admin');
+    const adminModulesCode = fs.existsSync(adminModulesDir)
+        ? fs.readdirSync(adminModulesDir).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(adminModulesDir, f), 'utf8')).join('\n')
+        : '';
+    const adminJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin.js'), 'utf8') + '\n' + adminModulesCode;
     const practiceJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/practice.js'), 'utf8');
     const utilsJs = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/utils.js'), 'utf8');
 
@@ -179,11 +183,11 @@ async function runTudorLiveAudit() {
     {
         // 1. Taxonomie canonică și capitole
         const canonicalTaxonomy = {
-            "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
+            "Fundamente": ["Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
             "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
             "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
             "Backtracking": ["Teorie si aplicare practica"],
-            "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
+            "Grafuri si Arbori": ["Grafuri orientate", "Grafuri neorientate", "Arbori"]
         };
         for (const cat of Object.keys(canonicalTaxonomy)) {
             assert(practiceJs.includes(cat), `Categoria canonică "${cat}" este prezentă în practice.js`);

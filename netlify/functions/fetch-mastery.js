@@ -1,4 +1,6 @@
 const { getCorsHeaders, verifyAdminToken, parseJwt, getLiveEnv, createErrorResponse, fetchAllSupabaseRows } = require('./_utils');
+const { CANONICAL_CATEGORIES } = require('./_taxonomy');
+const { fetchStudentPracticeProgress, buildStudentQuestionStatus, parseJsonSafe, isDetailCorrect } = require('./_studentHistory');
 
 exports.handler = async function(event, context) {
     const corsHeaders = getCorsHeaders(event);
@@ -30,21 +32,21 @@ exports.handler = async function(event, context) {
 
     try {
         const encodedUsername = encodeURIComponent(username);
-        const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUsername},student_name.ilike.${encodedUsername})&order=created_at.asc`;
+        const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUsername},student_name.ilike.${encodedUsername})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=test_type,score,created_at,details_json,answers_json&order=created_at.asc`;
         
-        const pastResults = await fetchAllSupabaseRows(resUrl, supabaseKey);
+        const [pastResults, practiceProgress, allQuestions] = await Promise.all([
+            fetchAllSupabaseRows(resUrl, supabaseKey),
+            fetchStudentPracticeProgress(supabaseUrl, supabaseKey, username),
+            fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,category,subcategory`, supabaseKey)
+        ]);
 
-        // Fetch all questions metadata with pagination
-        const allQuestions = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,category,subcategory`, supabaseKey);
         const questionsMap = new Map();
         (allQuestions || []).forEach(q => {
             if (q && q.id !== undefined) questionsMap.set(Number(q.id), q);
         });
 
-        // Compute mastery based on all questions encountered (Tests + Lucru Individual / category_coverage)
-        const canonicalCategories = ['Fundamente', 'Organizarea Datelor', 'Subprograme', 'Backtracking', 'Grafuri si Arbori'];
         const mastery = {};
-        canonicalCategories.forEach(cat => {
+        CANONICAL_CATEGORIES.forEach(cat => {
             mastery[cat] = { seen: 0, correct: 0, percentage: 0, subcategories: {} };
         });
 
@@ -55,44 +57,11 @@ exports.handler = async function(event, context) {
         const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' });
         const todayRomaniaStr = formatter.format(new Date()); // "YYYY-MM-DD"
 
-        // Map tracking unique question status: qId -> { isCorrect: boolean, studentAnswer: any }
-        const questionStatusMap = new Map();
+        const { questionStatusMap } = buildStudentQuestionStatus(pastResults, practiceProgress.row);
 
-        // 1. Process category_coverage row (Lucru Individual)
-        const covRows = (pastResults || []).filter(r => r.test_type === 'category_coverage');
-        covRows.forEach(covRow => {
-            const masteredList = Array.isArray(covRow.details_json) ? covRow.details_json : [];
-            masteredList.forEach(id => {
-                const qId = Number(id);
-                if (!isNaN(qId)) questionStatusMap.set(qId, { isCorrect: true, studentAnswer: null });
-            });
-
-            let pWrongs = covRow.answers_json;
-            if (typeof pWrongs === 'string') {
-                try { pWrongs = JSON.parse(pWrongs); } catch (e) { pWrongs = []; }
-            }
-            if (Array.isArray(pWrongs)) {
-                pWrongs.forEach(item => {
-                    if (item && (item.id !== undefined || item.question_id !== undefined)) {
-                        const qId = Number(item.id !== undefined ? item.id : item.question_id);
-                        if (!isNaN(qId) && (!questionStatusMap.has(qId) || !questionStatusMap.get(qId).isCorrect)) {
-                            questionStatusMap.set(qId, { isCorrect: false, studentAnswer: item.studentAnswer });
-                        }
-                    }
-                });
-            } else if (pWrongs && typeof pWrongs === 'object') {
-                Object.entries(pWrongs).forEach(([key, val]) => {
-                    const qId = Number(key);
-                    if (!isNaN(qId) && (!questionStatusMap.has(qId) || !questionStatusMap.get(qId).isCorrect)) {
-                        questionStatusMap.set(qId, { isCorrect: false, studentAnswer: typeof val === 'object' && val !== null ? val.studentAnswer : val });
-                    }
-                });
-            }
-        });
-
-        // 2. Process all regular tests
-        pastResults.forEach(res => {
-            // track last active
+        // Compute activity metrics from results rows
+        (pastResults || []).forEach(res => {
+            if (!res) return;
             const resDate = new Date(res.created_at);
             if (!lastActiveTimestamp || resDate > lastActiveTimestamp) {
                 lastActiveTimestamp = resDate;
@@ -109,30 +78,9 @@ exports.handler = async function(event, context) {
             }
 
             lastScores.push(res.score || 0);
-
-            const details = Array.isArray(res.details_json) 
-                ? res.details_json 
-                : (typeof res.details_json === 'string' ? JSON.parse(res.details_json || '[]') : []);
-
-            details.forEach(d => {
-                if (!d) return;
-                const qId = Number(d.id !== undefined ? d.id : d.number);
-                if (isNaN(qId)) return;
-
-                const isCor = !!(d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.correctAnswer !== undefined && d.studentAnswer === d.correctAnswer));
-                
-                const prev = questionStatusMap.get(qId);
-                if (isCor) {
-                    questionStatusMap.set(qId, { isCorrect: true, studentAnswer: d.studentAnswer });
-                } else {
-                    if (!prev || !prev.isCorrect) {
-                        questionStatusMap.set(qId, { isCorrect: false, studentAnswer: d.studentAnswer });
-                    }
-                }
-            });
         });
 
-        // 3. Aggregate unique questions into mastery
+        // Aggregate unique questions into mastery
         questionStatusMap.forEach((status, qId) => {
             const qInfo = questionsMap.get(qId);
             const cat = (qInfo ? qInfo.category : '').trim();
@@ -151,7 +99,6 @@ exports.handler = async function(event, context) {
             }
         });
 
-        // Compute percentages (număr de răspunsuri corecte din totalul de întrebări la care userul a răspuns din acea categorie)
         for (const cat in mastery) {
             mastery[cat].percentage = mastery[cat].seen > 0 
                 ? Math.round((mastery[cat].correct / mastery[cat].seen) * 100) 
@@ -180,7 +127,7 @@ exports.handler = async function(event, context) {
                 lastActiveTimestamp,
                 daysSinceActive,
                 avgRecentScore,
-                totalTests: pastResults.length,
+                totalTests: (pastResults || []).length,
                 hasDailyToday
             })
         };

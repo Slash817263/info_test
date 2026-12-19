@@ -19,6 +19,8 @@ export let questions = [];     // Active quiz questions
    ======================================================================== */
 export const state = {
     currentQuestion: 0,
+    answers: [],
+    flaggedQuestions: [],
     testType: 'initial', // always initial or decide logic later if we keep intermediate test
     examType: 'Initial',
     studentUsername: '',
@@ -32,6 +34,5 @@ export const state = {
     needName: false,        // true when user is new and needs to enter name
     isExpired: false        // true when user subscription has expired
 };
-
 
 export function setQuestions(newQs) { questions = newQs; }

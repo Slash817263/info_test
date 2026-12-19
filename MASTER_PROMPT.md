@@ -53,7 +53,7 @@ Enunțul complet al întrebării.
 
 Reguli stricte:
 - Scrii EXCLUSIV diacritice corecte cu virgulă dedesubt: ș ț ă â î (NU sedile turcești ş ţ, NU forma fără diacritice)
-- FĂRĂ backticks markdown (`) în text — UI-ul nu le procesează
+- Backticks markdown (`` `cod` ``) sunt permise DOAR pentru fragmente scurte de cod inline în enunț/hint (UI-ul le randează prin `content-renderer.js` ca `<code class="inline-code">`)
 - FĂRĂ asteriscuri markdown (* sau **) în text
 - Ghilimele românești „..." în textul narativ (ex: „Bubble Sort")
 - Ghilimele ASCII drepte "..." doar în fragmente de cod menționate în text
@@ -118,8 +118,7 @@ Categoria principală din taxonomia oficială. Alege EXACT una din valorile de m
 Subcategoria exactă. Alege EXACT una din valorile de mai jos, corespunzătoare categoriei alese:
 
 **Fundamente**:
-- 'Citire si afisare date' — cin/cout, scanf/printf, afișare valori
-- 'Operatori si expresii' — operatori aritmetici, logici, relaționali, prioritate, expresii
+- 'Operatori si expresii' — operatori aritmetici, logici, relaționali, prioritate, expresii, citire/afișare (cin/cout)
 - 'Structuri de control' — if/else, for, while, do-while, switch, break, continue
 - 'Complexitati' — O(1), O(n), O(log n), O(n²), analiza buclelor
 - 'Pseudocod' — algoritmi scrisi în pseudocod (nu C++)
@@ -139,9 +138,8 @@ Subcategoria exactă. Alege EXACT una din valorile de mai jos, corespunzătoare 
 - 'Teorie si aplicare practica' — permutări, aranjamente, combinări, generare șiruri cu condiții
 
 **Grafuri si Arbori**:
-- 'Terminologie grafuri' — noduri, muchii, grad, adiacență, graf complet, graf conex
 - 'Grafuri orientate' — arce, grad intern/extern, drumuri
-- 'Grafuri neorientate' — matrice de adiacență, lista de adiacență, proprietăți
+- 'Grafuri neorientate' — noduri, muchii, grad, adiacență, graf complet/conex, matrice/lista de adiacență
 - 'Arbori' — arbore = graf conex fără cicluri, rădăcină, fiu, frunză, n-1 muchii
 
 ### image_url — TEXT sau NULL

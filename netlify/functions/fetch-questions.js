@@ -1,14 +1,7 @@
-exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
+const utils = require('./_utils');
 
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, x-admin-token, X-Admin-Token',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+exports.handler = async function(event, context) {
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return {
@@ -18,8 +11,8 @@ exports.handler = async function(event, context) {
         };
     }
 
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return {
@@ -30,36 +23,71 @@ exports.handler = async function(event, context) {
     }
 
     try {
-        const utils = require('./_utils');
         const queryParams = event.queryStringParameters || {};
-        const isAdmin = queryParams.admin === 'true' && utils.verifyAdminToken(event);
+        const hasValidAdminToken = utils.verifyAdminToken(event);
+        const isAdminDump = queryParams.admin === 'true';
+        if (isAdminDump && !hasValidAdminToken) {
+            return utils.createErrorResponse(401, 'Unauthorized: Invalid Admin Token', headers);
+        }
 
-        const testType = queryParams.type || 'initial';
+        const explicitType = (queryParams.type || '').trim();
+        const testType = explicitType || 'initial';
         const examType = queryParams.examType || 'Initial';
-        const username = queryParams.username || '';
-        const idsParam = queryParams.ids || '';
+        const username = (queryParams.username || '').trim();
+        const idsParam = (queryParams.ids || '').trim();
 
-        if (!isAdmin && username) {
-            const decoded = utils.parseJwt(event);
-            if (!decoded) {
-                return utils.createErrorResponse(401, 'Unauthorized: Token expirat sau invalid', headers);
+        const decodedStudent = !isAdminDump ? utils.parseJwt(event) : null;
+        const isAdmin = hasValidAdminToken && (
+            isAdminDump ||
+            testType === 'counts' ||
+            (!decodedStudent && Boolean(idsParam) && explicitType !== 'initial')
+        );
+
+        if (testType === 'counts' && !isAdmin) {
+            return utils.createErrorResponse(401, 'Unauthorized: Doar administratorul poate accesa statisticile.', headers);
+        }
+
+        let requestedIds = null;
+
+        if (idsParam) {
+            const rawIds = idsParam.split(',').map(id => id.trim()).filter(Boolean);
+            if (rawIds.length === 0 || !rawIds.every(id => /^\d+$/.test(id))) {
+                return utils.createErrorResponse(400, 'Parametrul ids conține valori invalide.', headers);
             }
-            if (decoded.username.toLowerCase() !== username.toLowerCase()) {
-                return utils.createErrorResponse(403, 'Forbidden: Token invalid pentru acest utilizator', headers);
+            requestedIds = rawIds;
+        }
+
+        const effectiveUsername = username || (decodedStudent && decodedStudent.username ? decodedStudent.username.trim() : '');
+
+        if (!isAdmin) {
+            if (decodedStudent && decodedStudent.username) {
+                if (username && decodedStudent.username.toLowerCase() !== username.toLowerCase()) {
+                    return utils.createErrorResponse(403, 'Forbidden: Token invalid pentru acest utilizator', headers);
+                }
+                const isActive = await utils.isStudentSubscriptionActive(supabaseUrl, supabaseKey, decodedStudent.username, decodedStudent.hashPrefix || null);
+                if (!isActive) {
+                    return {
+                        statusCode: 403,
+                        headers,
+                        body: JSON.stringify({ error: 'Abonamentul tău a expirat. Nu poți accesa întrebări.' })
+                    };
+                }
+            } else {
+                // Unauthenticated caller: strictly allow ONLY public initial diagnostic test (random 30 or <=30 explicit type=initial F5 restore)
+                if (username) {
+                    return utils.createErrorResponse(401, 'Unauthorized: Token expirat sau invalid', headers);
+                }
+                if (idsParam) {
+                    if (explicitType !== 'initial' || !requestedIds || requestedIds.length > 30) {
+                        return utils.createErrorResponse(401, 'Unauthorized: Autentificare necesară.', headers);
+                    }
+                } else if (testType !== 'initial' || examType !== 'Initial') {
+                    return utils.createErrorResponse(401, 'Unauthorized: Autentificare necesară.', headers);
+                }
             }
 
-            const { isStudentSubscriptionActive } = require('./_utils.js');
-            const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, username);
-            if (!isActive) {
-                return {
-                    statusCode: 403,
-                    headers,
-                    body: JSON.stringify({ error: 'Abonamentul tău a expirat. Nu poți accesa întrebări.' })
-                };
-            }
-
-            if (examType === 'Zilnic' && !idsParam) {
-                const checkUrl = `${supabaseUrl}/rest/v1/results?student_username=ilike.${encodeURIComponent(username)}&select=created_at,test_type`;
+            if (effectiveUsername && examType === 'Zilnic' && !idsParam) {
+                const checkUrl = `${supabaseUrl}/rest/v1/results?student_username=ilike.${encodeURIComponent(effectiveUsername)}&select=created_at,test_type`;
                 const checkRes = await fetch(checkUrl, {
                     headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
                 });
@@ -83,12 +111,13 @@ exports.handler = async function(event, context) {
             }
         }
 
-        const { fetchAllSupabaseRows } = require('./_utils');
+        const { fetchAllSupabaseRows } = utils;
 
-        // Optimization 1: Counts query - only fetch id & exam_type
+        // Optimization 1: Counts query - uses warm-instance metadata cache (60s TTL)
         if (testType === 'counts') {
-            const dataCounts = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,exam_type`, supabaseKey);
-            const counts = { 'Initial': 0, 'Academie': 0, 'Poli': 0, 'BAC': 0, 'Diverse': 0 };
+            const { getQuestionsMeta } = require('./_questionsCache');
+            const dataCounts = await getQuestionsMeta(supabaseUrl, supabaseKey);
+            const counts = { 'Initial': 0, 'Academie': 0, 'Poli': 0, 'BAC': 0, 'Diverse': 0, total: dataCounts.length };
             dataCounts.forEach(q => {
                 const ex = q.exam_type || 'Diverse';
                 ['Initial', 'Academie', 'Poli', 'BAC', 'Diverse'].forEach(tab => {
@@ -104,14 +133,14 @@ exports.handler = async function(event, context) {
 
         // Construct targeted Supabase query with full pagination
         let data;
-        if (isAdmin) {
+        if (isAdminDump && !requestedIds) {
             data = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=*&order=id.asc`, supabaseKey);
         } else {
             let queryUrl = `${supabaseUrl}/rest/v1/questions?select=*&order=id.asc`;
-            if (idsParam) {
-                const requestedIds = idsParam.split(',').map(id => id.trim()).filter(Boolean);
-                if (requestedIds.length > 0) {
-                    queryUrl += `&id=in.(${requestedIds.join(',')})`;
+            if (requestedIds) {
+                queryUrl += `&id=in.(${requestedIds.join(',')})`;
+                if (!decodedStudent && !isAdmin) {
+                    queryUrl += `&exam_type=ilike.*Initial*`;
                 }
             } else if (examType !== 'Toate' && examType !== 'Zilnic') {
                 queryUrl += `&exam_type=ilike.*${encodeURIComponent(examType)}*`;
@@ -125,7 +154,7 @@ exports.handler = async function(event, context) {
             if (typeof options === 'string') {
                 try { options = JSON.parse(options); } catch (e) { options = []; }
             }
-            const isInitialTest = (testType === 'initial' || examType === 'Initial') && !idsParam;
+            const isInitialTest = (testType === 'initial' || examType === 'Initial') && (!idsParam || !decodedStudent);
             const base = {
                 id: q.id,
                 difficulty: q.difficulty,
@@ -145,8 +174,8 @@ exports.handler = async function(event, context) {
             return base;
         });
 
-        // If admin, return all mapped questions
-        if (isAdmin) {
+        // If full admin dump (without ?ids= subset), return all mapped questions
+        if (isAdminDump && !requestedIds) {
             return {
                 statusCode: 200,
                 headers,
@@ -185,16 +214,17 @@ exports.handler = async function(event, context) {
             return array;
         };
 
-        if (idsParam) {
-            // Restore session with exact questions and order (handles string UUIDs)
-            const requestedIds = idsParam.split(',').map(id => id.trim()).filter(Boolean);
+        if (requestedIds) {
+            // Restore session with exact validated questions and order
             selectedQuestions = requestedIds.map(id => mappedQuestions.find(q => String(q.id) === String(id))).filter(Boolean);
-        } else if (testType === 'intermediar' && username) {
-            const encodedUsername = encodeURIComponent(username);
-            const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUsername},student_name.ilike.${encodedUsername})&order=created_at.asc`;
-            const resultsResponse = await fetch(resUrl, {
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-            });
+        } else if (testType === 'intermediar' && effectiveUsername) {
+            const { fetchStudentPracticeProgress, buildStudentQuestionStatus } = require('./_studentHistory');
+            const encodedUsername = encodeURIComponent(effectiveUsername);
+            const resUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUsername},student_name.ilike.${encodedUsername})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=test_type,details_json,answers_json,created_at&order=created_at.asc`;
+            const [resultsResponse, practiceProgress] = await Promise.all([
+                fetch(resUrl, { headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` } }),
+                fetchStudentPracticeProgress(supabaseUrl, supabaseKey, effectiveUsername)
+            ]);
 
             let targetLength = 10;
             let categoryQuotas = {
@@ -214,9 +244,17 @@ exports.handler = async function(event, context) {
             const catStats = { 'Fundamente': { t:0, c:0 }, 'Organizarea Datelor': { t:0, c:0 }, 'Subprograme': { t:0, c:0 }, 'Backtracking': { t:0, c:0 }, 'Grafuri si Arbori': { t:0, c:0 } };
             let totalT = 0, totalC = 0;
             let lastTestWrongCats = [];
+
+            const pastResults = resultsResponse.ok ? await resultsResponse.json() : [];
+            const { questionStatusMap: coverageAndTestsMap } = buildStudentQuestionStatus([], practiceProgress.row);
+            coverageAndTestsMap.forEach((status, qId) => {
+                questionHistory[qId] = {
+                    isCorrect: !!status.isCorrect,
+                    lastSeenIndex: -1
+                };
+            });
             
-            if (resultsResponse.ok) {
-                const pastResults = await resultsResponse.json();
+            if (Array.isArray(pastResults) && pastResults.length > 0) {
                 pastResults.forEach((res, testIdx) => {
                     if (res.test_type && res.test_type.startsWith('progress_')) return;
                     
@@ -294,7 +332,7 @@ exports.handler = async function(event, context) {
                 });
             }
 
-            if (examType === 'Diverse' || examType === 'Zilnic') {
+            if (examType === 'Diverse') {
                 const overallAcc = totalT > 0 ? (totalC / totalT) : 0;
                 
                 const catAcc = Object.keys(catStats).map(cat => ({
@@ -380,29 +418,245 @@ exports.handler = async function(event, context) {
 
             const chosenQuestions = [];
             const pickedIds = new Set();
-            const useSubcats = (examType !== 'Diverse');
 
-            for (const [catName, quota] of Object.entries(categoryQuotas)) {
-                const catPool = mappedQuestions.filter(q => q.category === catName && !pickedIds.has(Number(q.id)));
-                const catPicked = pickCategoryQuestions(catPool, quota, useSubcats);
-                catPicked.forEach(q => {
-                    chosenQuestions.push(q);
-                    pickedIds.add(Number(q.id));
+            const normDiff = (d) => {
+                const s = String(d || 'medium').toLowerCase();
+                if (s === 'easy' || s === 'usor' || s === 'ușor') return 'easy';
+                if (s === 'hard' || s === 'greu') return 'hard';
+                return 'medium';
+            };
+
+            if (examType === 'Zilnic') {
+                // Pedagogical Daily Adaptive Test (10 questions):
+                // 1) Up to 4 past WRONG questions (spaced remediation, weakest category & oldest miss first)
+                // 2) Up to 4 UNSEEN questions from the student's weakest categories (zone-of-proximal-development difficulty)
+                // 3) Remaining slots (2+) from oldest MASTERED questions across categories (spaced retention / interleaving)
+                const catAccMap = {};
+                Object.keys(catStats).forEach(cat => {
+                    catAccMap[cat] = catStats[cat].t > 0 ? (catStats[cat].c / catStats[cat].t) : 0.5;
                 });
-            }
+                const weakestCats = Object.keys(catAccMap).sort((a, b) => catAccMap[a] - catAccMap[b]);
+                const catRank = (cat) => {
+                    const idx = weakestCats.indexOf(cat);
+                    return idx === -1 ? 99 : idx;
+                };
+                const isAppropriateDifficulty = (q) => {
+                    const acc = catAccMap[q.category] !== undefined ? catAccMap[q.category] : 0.5;
+                    const diff = normDiff(q.difficulty);
+                    if (acc < 0.55) return diff !== 'hard';
+                    if (acc > 0.80) return diff !== 'easy';
+                    return true;
+                };
 
-            if (chosenQuestions.length < targetLength) {
-                const remainingPool = mappedQuestions.filter(q => !pickedIds.has(Number(q.id)));
-                const extraNeeded = targetLength - chosenQuestions.length;
-                const extraPicked = pickCategoryQuestions(remainingPool, extraNeeded, false);
-                extraPicked.forEach(q => {
-                    chosenQuestions.push(q);
-                    pickedIds.add(Number(q.id));
+                // Bucket 1: Past wrong questions (up to 4)
+                const wrongPool = mappedQuestions
+                    .filter(q => {
+                        const h = questionHistory[Number(q.id)];
+                        return h && !h.isCorrect;
+                    })
+                    .sort((a, b) => {
+                        const rankDiff = catRank(a.category) - catRank(b.category);
+                        if (rankDiff !== 0) return rankDiff;
+                        return (questionHistory[Number(a.id)].lastSeenIndex || 0) - (questionHistory[Number(b.id)].lastSeenIndex || 0);
+                    });
+
+                for (const q of wrongPool) {
+                    if (chosenQuestions.length >= 4) break;
+                    if (!pickedIds.has(Number(q.id))) {
+                        chosenQuestions.push(q);
+                        pickedIds.add(Number(q.id));
+                    }
+                }
+
+                // Bucket 2: Unseen questions from weakest categories with ZPD difficulty (up to 4)
+                const targetAfterWeak = Math.min(targetLength, chosenQuestions.length + 4);
+                const unseenByCat = {};
+                weakestCats.forEach(c => { unseenByCat[c] = []; });
+                mappedQuestions.forEach(q => {
+                    const id = Number(q.id);
+                    if (pickedIds.has(id) || questionHistory[id]) return;
+                    if (!unseenByCat[q.category]) unseenByCat[q.category] = [];
+                    unseenByCat[q.category].push(q);
                 });
-            }
+                Object.values(unseenByCat).forEach(arr => shuffle(arr));
 
-            shuffle(chosenQuestions);
-            selectedQuestions = chosenQuestions.slice(0, targetLength);
+                // Round-robin across truly weak categories (< 70%) first with ZPD difficulty,
+                // then remaining categories, and only as a last resort relax ZPD difficulty.
+                const priorityCats = weakestCats.filter(c => catAccMap[c] < 0.70);
+                const otherCats = weakestCats.filter(c => catAccMap[c] >= 0.70);
+                const stages = [
+                    { cats: priorityCats, enforceZpd: true },
+                    { cats: otherCats, enforceZpd: true },
+                    { cats: priorityCats, enforceZpd: false },
+                    { cats: otherCats, enforceZpd: false }
+                ];
+                for (const stage of stages) {
+                    if (stage.cats.length === 0 || chosenQuestions.length >= targetAfterWeak) continue;
+                    let addedInLoop = true;
+                    while (addedInLoop && chosenQuestions.length < targetAfterWeak) {
+                        addedInLoop = false;
+                        for (const cat of stage.cats) {
+                            if (chosenQuestions.length >= targetAfterWeak) break;
+                            const pool = unseenByCat[cat] || [];
+                            const pickIdx = stage.enforceZpd
+                                ? pool.findIndex(q => !pickedIds.has(Number(q.id)) && isAppropriateDifficulty(q))
+                                : pool.findIndex(q => !pickedIds.has(Number(q.id)));
+                            if (pickIdx !== -1) {
+                                const [pickedQ] = pool.splice(pickIdx, 1);
+                                chosenQuestions.push(pickedQ);
+                                pickedIds.add(Number(pickedQ.id));
+                                addedInLoop = true;
+                            }
+                        }
+                    }
+                }
+
+                // Bucket 3: Spaced retention / interleaving from oldest mastered questions (2+ slots)
+                if (chosenQuestions.length < targetLength) {
+                    const masteredPool = mappedQuestions
+                        .filter(q => {
+                            const id = Number(q.id);
+                            const h = questionHistory[id];
+                            return !pickedIds.has(id) && h && h.isCorrect;
+                        })
+                        .sort((a, b) => (questionHistory[Number(a.id)].lastSeenIndex || 0) - (questionHistory[Number(b.id)].lastSeenIndex || 0));
+
+                    const usedRetentionCats = new Set();
+                    for (const q of masteredPool) {
+                        if (chosenQuestions.length >= targetLength) break;
+                        if (!usedRetentionCats.has(q.category)) {
+                            chosenQuestions.push(q);
+                            pickedIds.add(Number(q.id));
+                            usedRetentionCats.add(q.category);
+                        }
+                    }
+                }
+
+                // Fill any remaining slots cleanly (unseen -> wrong -> oldest mastered)
+                if (chosenQuestions.length < targetLength) {
+                    const remainingPool = mappedQuestions.filter(q => !pickedIds.has(Number(q.id)));
+                    const extraPicked = pickCategoryQuestions(remainingPool, targetLength - chosenQuestions.length, false);
+                    extraPicked.forEach(q => {
+                        chosenQuestions.push(q);
+                        pickedIds.add(Number(q.id));
+                    });
+                }
+
+                selectedQuestions = chosenQuestions.slice(0, targetLength);
+            } else if (examType === 'Academie') {
+                // Official AFT Sibiu 9-slot exam blueprint:
+                // 1. Operatori si expresii
+                // 2. Operatori si expresii (75%) / Structuri de control (25%)
+                // 3. Pseudocod
+                // 4. Structuri de date (struct)
+                // 5. Vectori / Matrice (50/50)
+                // 6. Siruri de caractere (75%) / complementary Vectori or Matrice (25%)
+                // 7. Subprograme (all subcategories, including Recursivitate, Valoare, Referinta)
+                // 8. Backtracking :: Teorie si aplicare practica
+                // 9. Grafuri si Arbori (Grafuri neorientate / Arbori / Grafuri orientate)
+                const pickOneForSlot = (pool, preferredDiff) => {
+                    const available = pool.filter(q => !pickedIds.has(Number(q.id)));
+                    if (available.length === 0) return null;
+
+                    const unseen = [], wrong = [], correct = [];
+                    available.forEach(q => {
+                        const h = questionHistory[Number(q.id)];
+                        if (!h) unseen.push(q);
+                        else if (!h.isCorrect) wrong.push(q);
+                        else correct.push({ q, idx: h.lastSeenIndex });
+                    });
+                    correct.sort((a, b) => a.idx - b.idx);
+
+                    const buckets = [
+                        { items: unseen, isSorted: false },
+                        { items: wrong, isSorted: false },
+                        { items: correct.map(x => x.q), isSorted: true }
+                    ];
+
+                    for (const bucket of buckets) {
+                        if (bucket.items.length === 0) continue;
+                        const matching = bucket.items.filter(q => normDiff(q.difficulty) === preferredDiff);
+                        const source = matching.length > 0 ? matching : bucket.items;
+                        if (bucket.isSorted) {
+                            return source[0];
+                        }
+                        const copy = [...source];
+                        shuffle(copy);
+                        return copy[0];
+                    }
+                    return null;
+                };
+
+                const orgSlot5 = Math.random() < 0.5 ? 'Vectori' : 'Matrice';
+                const orgSlot6 = Math.random() < 0.75 ? 'Siruri de caractere' : (orgSlot5 === 'Vectori' ? 'Matrice' : 'Vectori');
+                const slot2Subcats = Math.random() < 0.75 ? ['Operatori si expresii'] : ['Structuri de control', 'Operatori si expresii'];
+                const graphSubcats = shuffle(['Grafuri neorientate', 'Arbori', 'Grafuri orientate']);
+
+                const aftSlots = [
+                    { subcategories: ['Operatori si expresii'], fallbackCategory: 'Fundamente' },
+                    { subcategories: slot2Subcats, fallbackCategory: 'Fundamente' },
+                    { subcategories: ['Pseudocod'], fallbackCategory: 'Fundamente' },
+                    { subcategories: ['Structuri de date (struct)'], fallbackCategory: 'Organizarea Datelor' },
+                    { subcategories: [orgSlot5], fallbackCategory: 'Organizarea Datelor' },
+                    { subcategories: [orgSlot6], fallbackCategory: 'Organizarea Datelor' },
+                    { subcategories: null, category: 'Subprograme', fallbackCategory: 'Subprograme' },
+                    { subcategories: ['Teorie si aplicare practica'], fallbackCategory: 'Backtracking' },
+                    { subcategories: [graphSubcats[0]], fallbackCategory: 'Grafuri si Arbori' }
+                ];
+
+                const diffTargets = shuffle(['easy', 'easy', 'easy', 'medium', 'medium', 'medium', 'medium', 'medium', 'hard']);
+
+                for (let i = 0; i < aftSlots.length; i++) {
+                    const slot = aftSlots[i];
+                    const primaryPool = slot.subcategories
+                        ? mappedQuestions.filter(q => slot.subcategories.includes(q.subcategory))
+                        : mappedQuestions.filter(q => q.category === slot.category);
+                    let picked = pickOneForSlot(primaryPool, diffTargets[i]);
+                    if (!picked) {
+                        const fallbackPool = mappedQuestions.filter(q => q.category === slot.fallbackCategory);
+                        picked = pickOneForSlot(fallbackPool, diffTargets[i]);
+                    }
+                    if (picked) {
+                        chosenQuestions.push(picked);
+                        pickedIds.add(Number(picked.id));
+                    }
+                }
+
+                if (chosenQuestions.length < targetLength) {
+                    const remainingPool = mappedQuestions.filter(q => !pickedIds.has(Number(q.id)));
+                    const extraPicked = pickCategoryQuestions(remainingPool, targetLength - chosenQuestions.length, false);
+                    extraPicked.forEach(q => {
+                        chosenQuestions.push(q);
+                        pickedIds.add(Number(q.id));
+                    });
+                }
+
+                selectedQuestions = chosenQuestions.slice(0, targetLength);
+            } else {
+                const useSubcats = (examType !== 'Diverse');
+
+                for (const [catName, quota] of Object.entries(categoryQuotas)) {
+                    const catPool = mappedQuestions.filter(q => q.category === catName && !pickedIds.has(Number(q.id)));
+                    const catPicked = pickCategoryQuestions(catPool, quota, useSubcats);
+                    catPicked.forEach(q => {
+                        chosenQuestions.push(q);
+                        pickedIds.add(Number(q.id));
+                    });
+                }
+
+                if (chosenQuestions.length < targetLength) {
+                    const remainingPool = mappedQuestions.filter(q => !pickedIds.has(Number(q.id)));
+                    const extraNeeded = targetLength - chosenQuestions.length;
+                    const extraPicked = pickCategoryQuestions(remainingPool, extraNeeded, false);
+                    extraPicked.forEach(q => {
+                        chosenQuestions.push(q);
+                        pickedIds.add(Number(q.id));
+                    });
+                }
+
+                shuffle(chosenQuestions);
+                selectedQuestions = chosenQuestions.slice(0, targetLength);
+            }
         } else {
             // initial test -> max 30 questions randomly selected
             let pool = shuffle([...mappedQuestions]);
@@ -410,10 +664,13 @@ exports.handler = async function(event, context) {
             selectedQuestions = pool;
         }
 
-        // Sort selected questions by difficulty (easy -> medium -> hard)
-        const diffWeight = { 'easy': 1, 'medium': 2, 'hard': 3 };
-        const getWeight = q => diffWeight[q.difficulty || 'medium'] || 2;
-        selectedQuestions.sort((a, b) => getWeight(a) - getWeight(b));
+        // Sort selected questions by difficulty (easy -> medium -> hard) ONLY when not restoring explicit ?ids=... order
+        // (except when legacySort=true is requested for pre-Phase-1 in-progress assigned tests)
+        if (!idsParam || queryParams.legacySort === 'true') {
+            const diffWeight = { 'easy': 1, 'medium': 2, 'hard': 3 };
+            const getWeight = q => diffWeight[q.difficulty || 'medium'] || 2;
+            selectedQuestions.sort((a, b) => getWeight(a) - getWeight(b));
+        }
 
         return {
             statusCode: 200,

@@ -7,13 +7,12 @@
 7. Fara pruning si cum functioneaza backtracking (doar modele efectiv)
 8. Modifica in C++ DOAR cand observi sintagma C (include <iostream> si using namespace std (doar daca apare include <stdio.h>), cout, cin, int main() nu void main())
 9. Nu modifica DELOC intrebarile si grilele puse de mine sau din imagini (inafara sintagmei C). Nu adauga alte bucati de cod!!!
-10. Categorii (astea si nu altelel) :
+10. Categorii (astea si nu altele) :
 1.Fundamente
-1.1 Citire si afisare date
-1.2 Operatori si expresii
-1.3 Structuri de control
-1.4 Complexitati
-1.5 Pseudocod
+1.1 Operatori si expresii
+1.2 Structuri de control
+1.3 Complexitati
+1.4 Pseudocod
 
 2.Organizarea Datelor
 2.1 Vectori
@@ -30,9 +29,8 @@
 4.1 Teorie si aplicare practica
 
 5.Grafuri si Arbori
-5.1 Terminologie grafuri
-5.2 Grafuri orientate
-5.3 Grafuri neorientate
-5.4 Arbori
+5.1 Grafuri orientate
+5.2 Grafuri neorientate
+5.3 Arbori
 
 localStorage.clear(); sessionStorage.clear(); location.reload();

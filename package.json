@@ -4,7 +4,10 @@
   "description": "",
   "scripts": {
     "build": "echo 'Build complete'",
-    "test": "node scripts/test-all-functionalities.js"
+    "lint": "eslint .",
+    "test": "node scripts/test-all-functionalities.js",
+    "lint:db": "python scripts/lint-questions-db.py",
+    "verify:e2e": "node scripts/verify-e2e-rendering.js"
   },
   "repository": {
     "type": "git",
@@ -20,5 +23,9 @@
   "homepage": "https://github.com/Slash817263/info_test#readme",
   "dependencies": {
     "jsonwebtoken": "^9.0.3"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "puppeteer": "^25.13.0"
   }
 }

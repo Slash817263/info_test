@@ -21,6 +21,9 @@ exports.handler = async function(event, context) {
     const STUDENTS_ENDPOINT = `${supabaseUrl}/rest/v1/students`;
 
     async function cascadeDeleteStudent(studentId) {
+        if (!/^\d+$/.test(String(studentId))) {
+            throw new Error('ID elev invalid');
+        }
         let username = '';
         let phone = '';
         try {
@@ -39,28 +42,43 @@ exports.handler = async function(event, context) {
         }
 
         if (username) {
-            const encodedUser = encodeURIComponent(username);
+            const cleanUser = String(username).trim().toLowerCase().replace(/[%_]/g, '\\$&');
+            const encodedUser = encodeURIComponent(cleanUser);
+            const authHeaders = { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` };
+
             // 1. Delete all results for this student (GDPR Right to be Forgotten)
-            await fetch(`${supabaseUrl}/rest/v1/results?student_username=eq.${encodedUser}`, {
+            await fetch(`${supabaseUrl}/rest/v1/results?student_username=ilike.${encodedUser}`, {
                 method: 'DELETE',
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                headers: authHeaders
             }).catch(e => console.error('Error deleting results for student:', e));
 
             if (phone) {
-                await fetch(`${supabaseUrl}/rest/v1/results?student_username=eq.${encodeURIComponent(phone)}`, {
+                const cleanPhone = String(phone).trim().replace(/[%_]/g, '\\$&');
+                await fetch(`${supabaseUrl}/rest/v1/results?student_username=eq.${encodeURIComponent(cleanPhone)}`, {
                     method: 'DELETE',
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                    headers: authHeaders
                 }).catch(() => {});
             }
 
             // 2. Delete all assigned tests for this student
-            await fetch(`${supabaseUrl}/rest/v1/assigned_tests?student_username=eq.${encodedUser}`, {
+            await fetch(`${supabaseUrl}/rest/v1/assigned_tests?student_username=ilike.${encodedUser}`, {
                 method: 'DELETE',
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                headers: authHeaders
             }).catch(e => console.error('Error deleting assigned tests for student:', e));
+
+            // 3. Delete normalized progress rows if tables exist (ignore 404 when not yet deployed)
+            await fetch(`${supabaseUrl}/rest/v1/student_practice_progress?student_username=ilike.${encodedUser}`, {
+                method: 'DELETE',
+                headers: authHeaders
+            }).catch(() => {});
+
+            await fetch(`${supabaseUrl}/rest/v1/assigned_test_progress?student_username=ilike.${encodedUser}`, {
+                method: 'DELETE',
+                headers: authHeaders
+            }).catch(() => {});
         }
 
-        // 3. Delete student account from students table
+        // 4. Delete student account from students table
         const res = await fetch(`${STUDENTS_ENDPOINT}?id=eq.${studentId}`, {
             method: 'DELETE',
             headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
@@ -70,48 +88,52 @@ exports.handler = async function(event, context) {
     }
 
     try {
+        function sanitizeStudentRows(rows) {
+            return (rows || []).map(({ password, ...rest }) => ({
+                ...rest,
+                has_password: Boolean(password),
+                is_password_hashed: Boolean(password && String(password).startsWith('$scrypt$'))
+            }));
+        }
+
         if (event.httpMethod === 'GET') {
-            const res = await fetch(`${STUDENTS_ENDPOINT}?select=id,username,password,created_at,phone_number,expires_at,gdpr_consent&order=created_at.desc&limit=2000`, {
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-            });
-            if (!res.ok) {
-                // Fallback in case a column was not yet added in Supabase
-                const fallbackRes = await fetch(`${STUDENTS_ENDPOINT}?select=id,username,password,created_at,phone_number,expires_at&order=created_at.desc&limit=2000`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                if (!fallbackRes.ok) {
-                    const thirdRes = await fetch(`${STUDENTS_ENDPOINT}?select=id,username,password,created_at,phone_number&order=created_at.desc&limit=2000`, {
-                        headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                    });
-                    if (!thirdRes.ok) throw new Error('Eroare la preluare elevi');
-                    const data = await thirdRes.json();
-                    return { statusCode: 200, headers, body: JSON.stringify(data) };
+            const selectCandidates = [
+                'id,username,full_name,password,created_at,phone_number,expires_at,gdpr_consent',
+                'id,username,password,created_at,phone_number,expires_at,gdpr_consent',
+                'id,username,password,created_at,phone_number,expires_at',
+                'id,username,password,created_at,phone_number'
+            ];
+            let lastErr = null;
+            for (const cols of selectCandidates) {
+                try {
+                    const data = await utils.fetchAllSupabaseRows(
+                        `${STUDENTS_ENDPOINT}?select=${cols}&order=created_at.desc`,
+                        supabaseKey
+                    );
+                    return { statusCode: 200, headers, body: JSON.stringify(sanitizeStudentRows(data)) };
+                } catch (e) {
+                    lastErr = e;
                 }
-                const data = await fallbackRes.json();
-                return { statusCode: 200, headers, body: JSON.stringify(data) };
             }
-            const data = await res.json();
-            return { statusCode: 200, headers, body: JSON.stringify(data) };
+            throw lastErr || new Error('Eroare la preluare elevi');
         } 
         
         if (event.httpMethod === 'POST') {
             const body = JSON.parse(event.body || '{}');
 
             if (body.action === 'delete' && body.id) {
+                if (!/^\d+$/.test(String(body.id))) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID invalid' }) };
+                }
                 await cascadeDeleteStudent(body.id);
                 return { statusCode: 200, headers, body: JSON.stringify({ success: true, message: 'Elevul și toate datele sale au fost șterse complet.' }) };
             }
 
-            if (!body.username || !body.password) {
+            if (!body.username || !String(body.username).trim() || !body.password || !String(body.password).trim()) {
                 return { statusCode: 400, headers, body: JSON.stringify({ error: 'Username și parola sunt obligatorii' }) };
             }
 
-            let cleanPhone = body.phone_number ? body.phone_number.trim().replace(/\s+/g, '').replace(/[-().]/g, '') : null;
-            if (cleanPhone) {
-                if (cleanPhone.startsWith('+40')) cleanPhone = '0' + cleanPhone.substring(3);
-                else if (cleanPhone.startsWith('40') && cleanPhone.length === 11) cleanPhone = '0' + cleanPhone.substring(2);
-                else if (cleanPhone.startsWith('7') && cleanPhone.length === 9) cleanPhone = '0' + cleanPhone;
-            }
+            const cleanPhone = utils.normalizeRoPhone(body.phone_number);
 
             const defaultExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
             const hashedPassword = utils.hashPassword(body.password.trim());
@@ -214,7 +236,7 @@ exports.handler = async function(event, context) {
         if (event.httpMethod === 'DELETE') {
             const params = event.queryStringParameters || {};
             const id = params.id;
-            if (!id) return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID obligatoriu' }) };
+            if (!id || !/^\d+$/.test(String(id))) return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID obligatoriu și valid' }) };
 
             await cascadeDeleteStudent(id);
             return { statusCode: 200, headers, body: JSON.stringify({ success: true, message: 'Elevul și toate datele asociate au fost șterse complet.' }) };
@@ -223,11 +245,11 @@ exports.handler = async function(event, context) {
         if (event.httpMethod === 'PUT') {
             const body = JSON.parse(event.body || '{}');
             if (body.action === 'reset_password') {
-                if (!body.id || !body.new_password) {
+                if (!body.id || !/^\d+$/.test(String(body.id)) || !body.new_password || !String(body.new_password).trim()) {
                     return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID și noua parolă sunt obligatorii' }) };
                 }
 
-                const hashedNewPassword = utils.hashPassword(body.new_password.trim());
+                const hashedNewPassword = utils.hashPassword(String(body.new_password).trim());
                 const res = await fetch(`${STUDENTS_ENDPOINT}?id=eq.${body.id}`, {
                     method: 'PATCH',
                     headers: {
@@ -243,8 +265,8 @@ exports.handler = async function(event, context) {
             }
 
             if (body.action === 'update_expiration') {
-                if (!body.id) {
-                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID elev este obligatoriu' }) };
+                if (!body.id || !/^\d+$/.test(String(body.id))) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'ID elev valid este obligatoriu' }) };
                 }
 
                 const res = await fetch(`${STUDENTS_ENDPOINT}?id=eq.${body.id}`, {

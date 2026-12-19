@@ -1,9 +1,6 @@
 const utils = require('./_utils');
-
-function sanitizeText(str) {
-    if (typeof str !== 'string') return str;
-    return str.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+const { CANONICAL_TAXONOMY } = require('./_taxonomy');
+const { invalidateQuestionsCache } = require('./_questionsCache');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -16,8 +13,8 @@ exports.handler = async function(event, context) {
         return utils.createErrorResponse(401, 'Unauthorized: Invalid Admin Token', headers);
     }
 
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
+    const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
+    const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
     if (!supabaseUrl || !supabaseKey) {
         return {
@@ -33,13 +30,9 @@ exports.handler = async function(event, context) {
 
         function normalizeExamType(et) {
             if (!et) return 'Diverse';
-            let types = et.split(',').map(s => s.trim()).filter(Boolean);
-            if (types.includes('Initial')) {
-                if (types.includes('BAC')) return 'Initial,BAC';
-                if (types.includes('Academie')) return 'Initial,Academie';
-                if (types.includes('Poli')) return 'Initial,Poli';
-                return 'Initial,Diverse';
-            }
+            const types = Array.from(new Set(String(et).split(',').map(s => s.trim()).filter(Boolean)));
+            if (types.length === 0) return 'Diverse';
+            if (types.length === 1 && types[0] === 'Initial') return 'Initial,Diverse';
             return types.join(',');
         }
 
@@ -55,18 +48,10 @@ exports.handler = async function(event, context) {
                 };
             }
 
-            const validCategories = {
-                "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
-                "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
-                "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
-                "Backtracking": ["Teorie si aplicare practica"],
-                "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
-            };
-
-            if (category && !validCategories[category]) {
+            if (category && !CANONICAL_TAXONOMY[category]) {
                 return { statusCode: 400, headers, body: JSON.stringify({ error: `Categoria '${category}' este invalidă.` }) };
             }
-            if (category && subcategory && (!validCategories[category].includes(subcategory))) {
+            if (category && subcategory && (!CANONICAL_TAXONOMY[category].includes(subcategory))) {
                 return { statusCode: 400, headers, body: JSON.stringify({ error: `Subcategoria '${subcategory}' este invalidă pentru categoria '${category}'.` }) };
             }
 
@@ -117,6 +102,7 @@ exports.handler = async function(event, context) {
             }
 
             const data = await response.json();
+            invalidateQuestionsCache(supabaseUrl);
             return { statusCode: 201, headers, body: JSON.stringify({ success: true, data }) };
 
         } else if (method === 'PUT') {
@@ -139,21 +125,13 @@ exports.handler = async function(event, context) {
                 safeBody.hint = body.explanation;
             }
 
-            const validCategories = {
-                "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
-                "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
-                "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
-                "Backtracking": ["Teorie si aplicare practica"],
-                "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
-            };
-
             const checkCat = safeBody.category;
             const checkSubcat = safeBody.subcategory;
             if (checkCat !== undefined && checkCat !== null && checkCat !== "") {
-                if (!validCategories[checkCat]) {
+                if (!CANONICAL_TAXONOMY[checkCat]) {
                     return { statusCode: 400, headers, body: JSON.stringify({ error: `Categoria '${checkCat}' este invalidă.` }) };
                 }
-                if (checkSubcat && (!validCategories[checkCat].includes(checkSubcat))) {
+                if (checkSubcat && (!CANONICAL_TAXONOMY[checkCat].includes(checkSubcat))) {
                     return { statusCode: 400, headers, body: JSON.stringify({ error: `Subcategoria '${checkSubcat}' este invalidă pentru categoria '${checkCat}'.` }) };
                 }
             }
@@ -170,7 +148,12 @@ exports.handler = async function(event, context) {
                 safeBody.exam_type = normalizeExamType(safeBody.exam_type);
             }
             if (safeBody.correct_index !== undefined) {
-                safeBody.correct_index = parseInt(safeBody.correct_index);
+                const parsedCorrect = parseInt(safeBody.correct_index, 10);
+                const maxOpts = Array.isArray(safeBody.options_json) ? safeBody.options_json.length : 6;
+                if (isNaN(parsedCorrect) || parsedCorrect < 0 || parsedCorrect >= maxOpts) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'Indexul răspunsului corect este în afara limitelor opțiunilor.' }) };
+                }
+                safeBody.correct_index = parsedCorrect;
             }
 
             if (Object.keys(safeBody).length === 0) {
@@ -194,6 +177,7 @@ exports.handler = async function(event, context) {
             }
 
             const data = await response.json();
+            invalidateQuestionsCache(supabaseUrl);
             return { statusCode: 200, headers, body: JSON.stringify({ success: true, data }) };
 
         } else if (method === 'DELETE') {
@@ -215,6 +199,7 @@ exports.handler = async function(event, context) {
                 throw new Error(`Delete failed: ${response.status} - ${errText}`);
             }
 
+            invalidateQuestionsCache(supabaseUrl);
             return { statusCode: 200, headers, body: JSON.stringify({ success: true, message: 'Question deleted.' }) };
         }
 

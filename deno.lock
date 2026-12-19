@@ -11,7 +11,8 @@
   "workspace": {
     "packageJson": {
       "dependencies": [
-        "npm:jsonwebtoken@^9.0.3"
+        "npm:jsonwebtoken@^9.0.3",
+        "npm:puppeteer@^25.13.0"
       ]
     }
   }

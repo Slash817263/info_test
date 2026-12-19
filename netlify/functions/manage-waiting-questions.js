@@ -1,4 +1,6 @@
 const utils = require('./_utils');
+const { CANONICAL_TAXONOMY } = require('./_taxonomy');
+const { invalidateQuestionsCache } = require('./_questionsCache');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -23,16 +25,33 @@ exports.handler = async function(event, context) {
         const params = event.queryStringParameters || {};
         const qId = params.id ? String(params.id).trim() : null;
 
-        function normalizeExamType(et) {
-            if (!et) return 'Diverse';
-            let types = et.split(',').map(s => s.trim()).filter(Boolean);
-            if (types.includes('Initial')) {
-                if (types.includes('BAC')) return 'Initial,BAC';
-                if (types.includes('Academie')) return 'Initial,Academie';
-                if (types.includes('Poli')) return 'Initial,Poli';
-                return 'Initial,Diverse';
+        const { normalizeExamType } = utils;
+
+        function validateWaitingQuestion(q, { requireTaxonomy = true } = {}) {
+            let opts = q.options_json !== undefined ? q.options_json : q.options;
+            if (typeof opts === 'string') {
+                try { opts = JSON.parse(opts); } catch (e) { return { error: 'options_json invalid JSON' }; }
             }
-            return types.join(',');
+            if (!Array.isArray(opts) || opts.length < 2 || opts.some(o => typeof o !== 'string')) {
+                return { error: 'Întrebarea trebuie să conțină cel puțin 2 variante valide de tip text.' };
+            }
+            const cIdx = Number(q.correct_index);
+            if (!Number.isInteger(cIdx) || cIdx < 0 || cIdx >= opts.length) {
+                return { error: `correct_index (${q.correct_index}) este invalid sau în afara opțiunilor.` };
+            }
+            if (requireTaxonomy || q.category !== undefined || q.subcategory !== undefined) {
+                if (!q.category || !Object.prototype.hasOwnProperty.call(CANONICAL_TAXONOMY, q.category)) {
+                    return { error: `Categoria '${q.category || ''}' este invalidă.` };
+                }
+                if (!q.subcategory || !CANONICAL_TAXONOMY[q.category].includes(q.subcategory)) {
+                    return { error: `Subcategoria '${q.subcategory || ''}' este invalidă pentru categoria '${q.category}'.` };
+                }
+            }
+            return { opts, correct_index: cIdx };
+        }
+
+        if (qId !== null && !/^\d+$/.test(qId)) {
+            return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid question ID.' }) };
         }
 
         // APPROVE SINGLE OR ALL
@@ -41,28 +60,32 @@ exports.handler = async function(event, context) {
             const action = body.action || 'approve';
 
             if (action === 'approve_all') {
-                // Fetch waiting questions from Supabase
-                const fetchRes = await fetch(`${supabaseUrl}/rest/v1/waiting_questions?select=*`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                
-                let questionsToApprove = [];
-                if (fetchRes.ok) {
-                    const sbList = await fetchRes.json();
-                    if (sbList && sbList.length > 0) questionsToApprove = sbList;
-                }
+                // Fetch ALL waiting questions with full pagination (avoids PostgREST 1,000-row cap)
+                const questionsToApprove = await utils.fetchAllSupabaseRows(
+                    `${supabaseUrl}/rest/v1/waiting_questions?select=*&order=id.asc`,
+                    supabaseKey
+                );
 
-                if (questionsToApprove.length === 0) {
+                if (!questionsToApprove || questionsToApprove.length === 0) {
                     return { statusCode: 200, headers, body: JSON.stringify({ message: 'No questions to approve.' }) };
                 }
 
-                // Batch insert into questions table
-                const insertPayload = questionsToApprove.map(q => {
-                    let opts = q.options_json || q.options;
-                    if (typeof opts === 'string') {
-                        try { opts = JSON.parse(opts); } catch(e) {}
+                // Validate every row before inserting any
+                const insertPayload = [];
+                const approvedWaitingIds = [];
+                for (const q of questionsToApprove) {
+                    const validation = validateWaitingQuestion(q, { requireTaxonomy: true });
+                    if (validation.error) {
+                        return {
+                            statusCode: 400,
+                            headers,
+                            body: JSON.stringify({ error: `Întrebarea în așteptare #${q.id} este invalidă: ${validation.error}` })
+                        };
                     }
-                    return {
+                    if (q.id !== undefined && q.id !== null && /^\d+$/.test(String(q.id))) {
+                        approvedWaitingIds.push(String(q.id));
+                    }
+                    insertPayload.push({
                         difficulty: q.difficulty,
                         type: q.type,
                         category: q.category,
@@ -72,10 +95,10 @@ exports.handler = async function(event, context) {
                         image_url: q.image_url || null,
                         code: q.code || null,
                         hint: q.hint || q.explanation || null,
-                        options_json: opts,
-                        correct_index: parseInt(q.correct_index)
-                    };
-                });
+                        options_json: validation.opts,
+                        correct_index: validation.correct_index
+                    });
+                }
 
                 const insRes = await fetch(`${supabaseUrl}/rest/v1/questions`, {
                     method: 'POST',
@@ -93,11 +116,17 @@ exports.handler = async function(event, context) {
                     throw new Error(`Failed to insert questions into Supabase: ${errText}`);
                 }
 
-                // Clear waiting table
-                await fetch(`${supabaseUrl}/rest/v1/waiting_questions?id=gt.0`, {
-                    method: 'DELETE',
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                }).catch(e => console.error('Warning: Failed to clear waiting_questions table:', e));
+                // Delete ONLY the exact waiting question IDs that were just approved (in chunks of 100)
+                // so concurrently inserted rows are never wiped.
+                for (let i = 0; i < approvedWaitingIds.length; i += 100) {
+                    const chunk = approvedWaitingIds.slice(i, i + 100);
+                    await fetch(`${supabaseUrl}/rest/v1/waiting_questions?id=in.(${chunk.join(',')})`, {
+                        method: 'DELETE',
+                        headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                    }).catch(e => console.error('Warning: Failed to clear approved waiting_questions chunk:', e));
+                }
+
+                invalidateQuestionsCache(supabaseUrl);
 
                 return {
                     statusCode: 200,
@@ -113,9 +142,9 @@ exports.handler = async function(event, context) {
                     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Missing question data.' }) };
                 }
 
-                let opts = questionData.options_json || questionData.options;
-                if (typeof opts === 'string') {
-                    try { opts = JSON.parse(opts); } catch(e) {}
+                const validation = validateWaitingQuestion(questionData, { requireTaxonomy: true });
+                if (validation.error) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: validation.error }) };
                 }
 
                 // Insert into Supabase questions table
@@ -137,8 +166,8 @@ exports.handler = async function(event, context) {
                         image_url: questionData.image_url || null,
                         code: questionData.code || null,
                         hint: questionData.hint || questionData.explanation || null,
-                        options_json: opts,
-                        correct_index: parseInt(questionData.correct_index)
+                        options_json: validation.opts,
+                        correct_index: validation.correct_index
                     })
                 });
 
@@ -150,13 +179,15 @@ exports.handler = async function(event, context) {
                 const approvedData = await insRes.json();
 
                 // Remove from waiting table
-                const targetId = qId || questionData.id;
-                if (targetId) {
+                const targetId = qId || (questionData.id !== undefined && questionData.id !== null ? String(questionData.id).trim() : null);
+                if (targetId && /^\d+$/.test(targetId)) {
                     await fetch(`${supabaseUrl}/rest/v1/waiting_questions?id=eq.${targetId}`, {
                         method: 'DELETE',
                         headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
                     }).catch(e => console.error('Warning: Failed to remove question from waiting table:', e));
                 }
+
+                invalidateQuestionsCache(supabaseUrl);
 
                 return {
                     statusCode: 200,
@@ -208,10 +239,27 @@ exports.handler = async function(event, context) {
             }
 
             if (safeBody.options_json && typeof safeBody.options_json === 'string') {
-                try { safeBody.options_json = JSON.parse(safeBody.options_json); } catch(e) {}
+                try { safeBody.options_json = JSON.parse(safeBody.options_json); } catch(e) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'options_json invalid JSON.' }) };
+                }
             }
             if (safeBody.correct_index !== undefined) {
-                safeBody.correct_index = parseInt(safeBody.correct_index);
+                const cIdx = Number(safeBody.correct_index);
+                if (!Number.isInteger(cIdx) || cIdx < 0) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'correct_index invalid.' }) };
+                }
+                if (Array.isArray(safeBody.options_json) && cIdx >= safeBody.options_json.length) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: 'correct_index în afara opțiunilor.' }) };
+                }
+                safeBody.correct_index = cIdx;
+            }
+            if (safeBody.category !== undefined || safeBody.subcategory !== undefined) {
+                if (safeBody.category !== undefined && !Object.prototype.hasOwnProperty.call(CANONICAL_TAXONOMY, safeBody.category)) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: `Categoria '${safeBody.category}' este invalidă.` }) };
+                }
+                if (safeBody.category !== undefined && safeBody.subcategory !== undefined && !CANONICAL_TAXONOMY[safeBody.category].includes(safeBody.subcategory)) {
+                    return { statusCode: 400, headers, body: JSON.stringify({ error: `Subcategoria '${safeBody.subcategory}' este invalidă pentru categoria '${safeBody.category}'.` }) };
+                }
             }
             if (safeBody.exam_type !== undefined) {
                 safeBody.exam_type = normalizeExamType(safeBody.exam_type);

@@ -1,42 +1,7 @@
-const fs = require('fs');
-const path = require('path');
-
-function getLiveEnv(key, fallback = '') {
-    try {
-        const envCandidates = [
-            path.resolve(__dirname, '../../.env'),
-            path.resolve(__dirname, '../.env'),
-            path.resolve(process.cwd(), '.env')
-        ];
-        for (const p of envCandidates) {
-            if (fs.existsSync(p)) {
-                const content = fs.readFileSync(p, 'utf8');
-                for (const line of content.split('\n')) {
-                    const trimmed = line.trim();
-                    if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
-                        const idx = trimmed.indexOf('=');
-                        const k = trimmed.slice(0, idx).trim();
-                        const v = trimmed.slice(idx + 1).trim();
-                        if (k === key) return v;
-                    }
-                }
-            }
-        }
-    } catch (e) {}
-    return process.env[key] || fallback;
-}
+const utils = require('./_utils');
 
 exports.handler = async function (event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-admin-token, X-Admin-Token',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
@@ -46,15 +11,15 @@ exports.handler = async function (event, context) {
         return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method Not Allowed' }) };
     }
 
-    const internalSecret = getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET);
-    const providedSecret = event.headers['x-internal-secret'] || event.headers['X-Internal-Secret'];
-    if (!internalSecret || providedSecret !== internalSecret) {
+    const internalSecret = utils.getLiveEnv('INTERNAL_API_SECRET', process.env.INTERNAL_API_SECRET);
+    const providedSecret = event.headers['x-internal-secret'] || event.headers['X-Internal-Secret'] || '';
+    if (!internalSecret || !utils.safeEqual(providedSecret, internalSecret)) {
         return { statusCode: 403, headers, body: JSON.stringify({ error: 'Forbidden' }) };
     }
 
-    const resendApiKey = getLiveEnv('RESEND_API_KEY', process.env.RESEND_API_KEY);
-    const tutorEmail = getLiveEnv('TUTOR_EMAIL', process.env.TUTOR_EMAIL || 'acadeinformatica10@gmail.com');
-    const fromEmail = getLiveEnv('RESEND_FROM', process.env.RESEND_FROM || 'AcaDe-QUIZ <onboarding@resend.dev>');
+    const resendApiKey = utils.getLiveEnv('RESEND_API_KEY', process.env.RESEND_API_KEY);
+    const tutorEmail = utils.getLiveEnv('TUTOR_EMAIL', process.env.TUTOR_EMAIL || 'acadeinformatica10@gmail.com');
+    const fromEmail = utils.getLiveEnv('RESEND_FROM', process.env.RESEND_FROM || 'AcaDe-QUIZ <onboarding@resend.dev>');
 
     try {
         const body = JSON.parse(event.body || '{}');
@@ -69,11 +34,15 @@ exports.handler = async function (event, context) {
             stats
         } = body;
 
-        const fullName = (student_name || 'Elev').trim();
-        const cleanPhone = (phone || '').trim();
-        const totalPoints = total_points || (details ? details.length : 30);
-        const userScore = score || 0;
-        const pct = Math.round((userScore / totalPoints) * 100);
+        const stripCtl = (s) => String(s || '').replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim();
+        const fullName = stripCtl(student_name || 'Elev') || 'Elev';
+        const cleanPhone = stripCtl(phone || '');
+        const safeFullName = utils.escapeHtml(fullName);
+        const safePhone = utils.escapeHtml(cleanPhone);
+        const totalPoints = Number(total_points) || (Array.isArray(details) && details.length > 0 ? details.length : 0);
+        const userScore = Number(score) || 0;
+        const safeBlurCount = Math.max(0, parseInt(blur_count, 10) || 0);
+        const pct = totalPoints > 0 ? Math.round((userScore / totalPoints) * 100) : 0;
 
         const timeMin = Math.floor((time_taken_ms || 0) / 60000);
         const timeSec = Math.floor(((time_taken_ms || 0) % 60000) / 1000);
@@ -133,7 +102,7 @@ exports.handler = async function (event, context) {
 
             const weakSubs = Object.entries(cat.subcategories)
                 .filter(([_, data]) => data.wrong > 0)
-                .map(([name, data]) => `<span style="display: inline-block; font-size: 11px; color: #cbd5e1; background-color: rgba(0, 0, 0, 0.4); padding: 3px 8px; border-radius: 4px; margin: 2px 4px 2px 0;">${name}: <strong>${data.correct}/${data.total}</strong></span>`)
+                .map(([name, data]) => `<span style="display: inline-block; font-size: 11px; color: #cbd5e1; background-color: rgba(0, 0, 0, 0.4); padding: 3px 8px; border-radius: 4px; margin: 2px 4px 2px 0;">${utils.escapeHtml(name)}: <strong>${data.correct}/${data.total}</strong></span>`)
                 .join('');
 
             const weakSubsRow = weakSubs ? `
@@ -150,7 +119,7 @@ exports.handler = async function (event, context) {
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse;">
                         <tr>
                             <td align="left" style="font-size: 15px; font-weight: 700; color: #ffffff; padding-bottom: 6px;">
-                                ${icon} ${cat.name}
+                                ${icon} ${utils.escapeHtml(cat.name)}
                             </td>
                             <td align="right" style="font-size: 13px; font-weight: 800; color: ${barColor}; padding-bottom: 6px; white-space: nowrap;">
                                 ${cat.correct}/${cat.total} &bull; ${catPct}% &nbsp; ${statusBadge}
@@ -169,7 +138,7 @@ exports.handler = async function (event, context) {
             `;
         }).join('');
 
-        // Build Question Details for Attachment
+        // Build Question Details for Attachment (escaped safely so C++ #include <iostream> & XSS never break HTML)
         const questionsBreakdownHtml = (details || []).map((d, i) => {
             const isCor = !!d.isCorrect;
             const statusIcon = isCor ? '✔️ Corect' : '❌ Greșit';
@@ -180,14 +149,14 @@ exports.handler = async function (event, context) {
             return `
                 <div style="background-color: #16163a; border: 1px solid ${isCor ? 'rgba(52,211,153,0.3)' : 'rgba(248,113,113,0.3)'}; border-radius: 8px; padding: 14px; margin-bottom: 12px; text-align: left;">
                     <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
-                        <strong style="color:#ffffff; font-size:14px;">#${i + 1} (${d.category || 'General'})</strong>
+                        <strong style="color:#ffffff; font-size:14px;">#${i + 1} (${utils.escapeHtml(d.category || 'General')})</strong>
                         <span style="color:${statusColor}; font-weight:bold; font-size:12px;">${statusIcon}</span>
                     </div>
-                    <div style="color:#e2e8f0; font-size:13px; margin-bottom: 8px; line-height: 1.5; white-space:pre-wrap;">${(d.text || '').replace(/\\n/g, '\n')}</div>
-                    ${d.code ? `<pre style="background:#090a1a; border: 1px solid rgba(255,255,255,0.06); padding:10px; border-radius:6px; font-size:12px; color:#a6accd; margin:8px 0; overflow-x:auto;"><code>${d.code}</code></pre>` : ''}
+                    <div style="color:#e2e8f0; font-size:13px; margin-bottom: 8px; line-height: 1.5; white-space:pre-wrap;">${utils.escapeHtml(d.text || '')}</div>
+                    ${d.code ? `<pre style="background:#090a1a; border: 1px solid rgba(255,255,255,0.06); padding:10px; border-radius:6px; font-size:12px; color:#a6accd; margin:8px 0; overflow-x:auto; white-space:pre-wrap;"><code>${utils.escapeHtml(d.code)}</code></pre>` : ''}
                     <div style="font-size:12px; margin-top: 8px; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 6px;">
-                        ${!isCor ? `<div style="color:#f87171; margin-bottom:4px;">Răspuns elev: <strong>${studentChoice}</strong></div>` : ''}
-                        <div style="color:#34d399;">Răspuns corect: <strong>${correctChoice}</strong></div>
+                        ${!isCor ? `<div style="color:#f87171; margin-bottom:4px; white-space:pre-wrap;">Răspuns elev: <strong>${utils.escapeHtml(studentChoice)}</strong></div>` : ''}
+                        <div style="color:#34d399; white-space:pre-wrap;">Răspuns corect: <strong>${utils.escapeHtml(correctChoice)}</strong></div>
                     </div>
                 </div>
             `;
@@ -244,7 +213,7 @@ exports.handler = async function (event, context) {
         }
 
         const [cat1, cat2] = extractWeakTopics(details);
-        const waText = `Salut, ${prenume}! Sunt Tudor de la AcaDe-Informatica.\nAm aruncat un ochi peste raportul tău. Ai obținut [${scorePct}/100] la testul de diagnosticare.\nPartea bună este că ai logică de bază. Partea riscantă este că ai căzut exact în capcanele de la ${cat1} si ${cat2} care fac diferența dintre candidații la admitere.\nHai să intrăm 30 de minute într-un scurt video-call gratuit. Îți dau share screen pe lucrarea ta, vedem împreună ce ți-a creat dificultăți și cum se rezolvau exercițiile mai simplu.\nCum stai cu programul? Ești liber mâine la ora 12:00?`;
+        const waText = `Salut, ${prenume}! Sunt Tudor de la AcaDe-Informatică.\nAm aruncat un ochi peste raportul tău. Ai obținut [${scorePct}/100] la testul de diagnosticare.\nPartea bună este că ai logică de bază. Partea riscantă este că ai căzut exact în capcanele de la ${cat1} și ${cat2} care fac diferența dintre candidații la admitere.\nHai să intrăm 30 de minute într-un scurt video-call gratuit. Îți dau share screen pe lucrarea ta, vedem împreună ce ți-a creat dificultăți și cum se rezolvau exercițiile mai simplu.\nCum stai cu programul? Ești liber mâine la ora 12:00?`;
         const waMessage = encodeURIComponent(waText);
 
         // Full HTML Email Template (Dark Theme & Perfectly Centered)
@@ -290,12 +259,12 @@ exports.handler = async function (event, context) {
                             
                             <!-- Lead Profile Card -->
                             <div style="background-color: #16163a; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 18px; margin-bottom: 20px; text-align: left;">
-                                <div style="font-size: 19px; font-weight: 800; color: #ffffff; margin-bottom: 8px;">👤 ${fullName}</div>
+                                <div style="font-size: 19px; font-weight: 800; color: #ffffff; margin-bottom: 8px;">👤 ${safeFullName}</div>
                                 <div style="font-size: 14px; color: #38bdf8; margin-bottom: 6px;">
-                                    📱 WhatsApp: ${waPhone ? `<a href="https://wa.me/${waPhone}?text=${waMessage}" style="color: #38bdf8; font-weight: bold; text-decoration: none;">${cleanPhone}</a>` : `<span style="color: #94a3b8;">${cleanPhone || 'Nesetat'}</span>`}
+                                    📱 WhatsApp: ${waPhone ? `<a href="https://wa.me/${waPhone}?text=${waMessage}" style="color: #38bdf8; font-weight: bold; text-decoration: none;">${safePhone}</a>` : `<span style="color: #94a3b8;">${safePhone || 'Nesetat'}</span>`}
                                 </div>
                                 <div style="font-size: 13px; color: #94a3b8;">
-                                    ⏱️ Timp de lucru: <strong style="color: #ffffff;">${timeStr}</strong> &bull; ⚠️ Abateri focus: <strong style="color: #ffffff;">${blur_count || 0}</strong>
+                                    ⏱️ Timp de lucru: <strong style="color: #ffffff;">${timeStr}</strong> &bull; ⚠️ Abateri focus: <strong style="color: #ffffff;">${safeBlurCount}</strong>
                                 </div>
                             </div>
 
@@ -315,7 +284,7 @@ exports.handler = async function (event, context) {
                             <div style="background-color: rgba(239,68,68,0.15); border: 1px solid #ef4444; border-radius: 10px; padding: 14px 16px; margin-bottom: 22px; text-align: left;">
                                 <div style="font-weight: 800; color: #f87171; font-size: 14px; margin-bottom: 4px;">🚨 Lipsuri Majore Identificate:</div>
                                 <div style="font-size: 13px; color: #fecaca; line-height: 1.5;">
-                                    Elevul a obținut sub 50% la: <strong>${criticalCategories.map(c => c.name).join(', ')}</strong>. Este necesară o recuperare structurată a acestor capitole.
+                                    Elevul a obținut sub 50% la: <strong>${criticalCategories.map(c => utils.escapeHtml(c.name)).join(', ')}</strong>. Este necesară o recuperare structurată a acestor capitole.
                                 </div>
                             </div>
                             ` : ''}
@@ -367,7 +336,10 @@ exports.handler = async function (event, context) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Raport Diagnostic C++ — ${fullName}</title>
+    <title>Raport Diagnostic C++ — ${safeFullName}</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\(',right:'\\)',display:false},{left:'\\[',right:'\\]',display:true}],throwOnError:false,ignoredTags:['script','noscript','style','textarea','pre','code']});"></script>
     <style>
         body { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; background: #07071a; color: #f0f0ff; padding: 24px; max-width: 800px; margin: 0 auto; line-height: 1.6; }
         .header { text-align: center; padding: 24px; background: #0f0f28; border-radius: 16px; border: 1px solid rgba(124,106,255,0.4); margin-bottom: 24px; box-shadow: 0 8px 30px rgba(0,0,0,0.5); }
@@ -375,13 +347,14 @@ exports.handler = async function (event, context) {
         .cat-card { background: #151538; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
         .bar-bg { background: rgba(255,255,255,0.08); height: 8px; border-radius: 4px; overflow: hidden; margin-top: 6px; }
         .bar-fill { height: 100%; border-radius: 4px; }
+        pre, code { font-family: 'JetBrains Mono', Consolas, monospace; }
     </style>
 </head>
 <body>
     <div class="header">
         <h1 style="margin:0 0 8px 0; color:#fff; font-size:26px;">AcaDe-QUIZ — Raport Diagnostic</h1>
-        <p style="margin:0; color:#94a3b8; font-size:15px;">Elev: <strong style="color:#38bdf8;">${fullName}</strong> | WhatsApp: <strong>${cleanPhone}</strong></p>
-        <p style="margin:4px 0 0 0; color:#64748b; font-size:13px;">Timp: ${timeStr} | Abateri: ${blur_count || 0}</p>
+        <p style="margin:0; color:#94a3b8; font-size:15px;">Elev: <strong style="color:#38bdf8;">${safeFullName}</strong> | WhatsApp: <strong>${safePhone}</strong></p>
+        <p style="margin:4px 0 0 0; color:#64748b; font-size:13px;">Timp: ${timeStr} | Abateri: ${safeBlurCount}</p>
     </div>
 
     <div class="score-box">
@@ -434,10 +407,6 @@ exports.handler = async function (event, context) {
                 };
             }
 
-            if (!emailRes.ok) {
-                const text = await emailRes.text().catch(()=>'');
-                throw new Error(`HTTP ${emailRes.status} pe emailRes: ${text}`);
-            }
             const resData = await emailRes.json();
             return {
                 statusCode: 200,

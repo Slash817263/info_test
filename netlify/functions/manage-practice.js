@@ -1,30 +1,42 @@
 const jwt = require('jsonwebtoken');
 
-const CANONICAL_TAXONOMY = {
-    "Fundamente": ["Citire si afisare date", "Operatori si expresii", "Structuri de control", "Complexitati", "Pseudocod"],
-    "Organizarea Datelor": ["Vectori", "Matrice", "Siruri de caractere", "Structuri de date (struct)"],
-    "Subprograme": ["Transmitere prin valoare", "Transmitere prin referinta", "Recursivitate"],
-    "Backtracking": ["Teorie si aplicare practica"],
-    "Grafuri si Arbori": ["Terminologie grafuri", "Grafuri orientate", "Grafuri neorientate", "Arbori"]
-};
+const { CANONICAL_TAXONOMY } = require('./_taxonomy');
+const {
+    fetchStudentPracticeProgress,
+    saveStudentPracticeProgress,
+    buildStudentQuestionStatus,
+    parseJsonSafe
+} = require('./_studentHistory');
+
+async function getTotalQuestionsCount(supabaseUrl, supabaseKey) {
+    try {
+        const res = await fetch(`${supabaseUrl}/rest/v1/questions?select=id`, {
+            method: 'HEAD',
+            headers: {
+                'apikey': supabaseKey,
+                'Authorization': `Bearer ${supabaseKey}`,
+                'Prefer': 'count=exact'
+            }
+        });
+        const range = res.headers && res.headers.get ? res.headers.get('content-range') : '';
+        if (range && range.includes('/')) {
+            const total = parseInt(range.split('/')[1], 10);
+            if (!isNaN(total) && total > 0) return total;
+        }
+    } catch (e) {
+        console.warn('getTotalQuestionsCount fallback:', e);
+    }
+    return 1684;
+}
 
 exports.handler = async function(event, context) {
-    const origin = (event.headers && (event.headers.origin || event.headers.Origin)) || '';
-    const allowedOrigins = ['http://localhost:8888', 'http://127.0.0.1:8888', 'https://acadeinformatica.netlify.app'];
-    const corsOrigin = allowedOrigins.includes(origin) ? origin : 'https://acadeinformatica.netlify.app';
-
-    const headers = {
-        'Access-Control-Allow-Origin': corsOrigin,
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-admin-token, X-Admin-Token',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Content-Type': 'application/json'
-    };
+    const utils = require('./_utils');
+    const headers = utils.getCorsHeaders(event);
 
     if (event.httpMethod === 'OPTIONS') {
         return { statusCode: 200, headers, body: '' };
     }
 
-    const utils = require('./_utils');
     const supabaseUrl = utils.getLiveEnv('SUPABASE_URL', process.env.SUPABASE_URL);
     const supabaseKey = utils.getLiveEnv('SUPABASE_SERVICE_KEY', process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY);
 
@@ -62,102 +74,53 @@ exports.handler = async function(event, context) {
             // (blocăm accesul la teste noi din fetch-questions, dar dashboard-ul este vizibil)
 
             const { fetchAllSupabaseRows } = require('./_utils');
-            // 1. Fetch all active questions to compute accurate totals with full pagination
-            const allQuestions = await fetchAllSupabaseRows(`${supabaseUrl}/rest/v1/questions?select=id,category,subcategory,difficulty,type,text,code,options_json,image_url,hint,correct_index`, supabaseKey);
 
-            // 2. Fetch student's coverage record from results table
-            const encodedUser = encodeURIComponent(studentUsername);
-            const covRes = await fetch(`${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&test_type=eq.category_coverage&select=*&limit=1`, {
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-            });
-            let coverageRow = null;
-            if (covRes.ok) {
-                const covData = await covRes.json();
-                if (covData && covData.length > 0) coverageRow = covData[0];
+            if (action !== 'get_coverage' && action !== 'get_session_questions' && action !== 'get_student_practice_details') {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid GET action.' }) };
             }
 
-            // Map tracking unique question status: qId -> { isCorrect: boolean, studentAnswer: number|null }
-            const questionStatusMap = new Map();
-            let masteredSet = new Set();
-            let wrongSet = new Set();
+            if (action === 'get_session_questions' && !params.category) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Category is required for practice session.' }) };
+            }
+
+            // 1. Fetch ONLY the columns needed for this action (eliminates 95% payload over-fetching on get_coverage)
+            let questionsUrl = '';
+            if (action === 'get_coverage') {
+                questionsUrl = `${supabaseUrl}/rest/v1/questions?select=id,category,subcategory`;
+            } else if (action === 'get_session_questions') {
+                questionsUrl = `${supabaseUrl}/rest/v1/questions?select=id,category,subcategory,difficulty,type,text,code,options_json,image_url&category=eq.${encodeURIComponent(params.category)}`;
+                if (params.subcategory && params.subcategory !== 'all') {
+                    questionsUrl += `&subcategory=eq.${encodeURIComponent(params.subcategory)}`;
+                }
+            } else {
+                questionsUrl = `${supabaseUrl}/rest/v1/questions?select=id,category,subcategory,difficulty,type,text,code,options_json,image_url,hint,correct_index`;
+                if (params.category && params.category !== 'all') {
+                    questionsUrl += `&category=eq.${encodeURIComponent(params.category)}`;
+                }
+            }
 
             const includeCoverage = params.source !== 'tests' && params.include_coverage !== 'false';
+            const encodedUser = encodeURIComponent(studentUsername);
+            const histResUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&test_type=not.like.progress_*&test_type=neq.lead_diagnostic&select=id,test_type,details_json,answers_json,created_at&order=created_at.asc`;
 
-            // 1. From coverageRow (category_coverage) - mastered from practice
-            if (includeCoverage && coverageRow && coverageRow.details_json && Array.isArray(coverageRow.details_json)) {
-                coverageRow.details_json.forEach(id => {
-                    const qId = Number(id);
-                    masteredSet.add(qId);
-                    questionStatusMap.set(qId, { isCorrect: true, studentAnswer: null });
-                });
-            }
+            const { getQuestionsMeta } = require('./_questionsCache');
+            const [allQuestions, practiceProgress, pastTests] = await Promise.all([
+                action === 'get_coverage'
+                    ? getQuestionsMeta(supabaseUrl, supabaseKey)
+                    : fetchAllSupabaseRows(questionsUrl, supabaseKey),
+                includeCoverage ? fetchStudentPracticeProgress(supabaseUrl, supabaseKey, studentUsername) : Promise.resolve({ row: null }),
+                fetchAllSupabaseRows(histResUrl, supabaseKey)
+            ]);
 
-            // 1b. From coverageRow (category_coverage) - wrong answers from practice
-            if (includeCoverage && coverageRow && coverageRow.answers_json) {
-                let pWrongs = coverageRow.answers_json;
-                if (typeof pWrongs === 'string') {
-                    try { pWrongs = JSON.parse(pWrongs); } catch (e) { pWrongs = []; }
-                }
-                if (Array.isArray(pWrongs)) {
-                    pWrongs.forEach(item => {
-                        if (item && (item.id !== undefined || item.question_id !== undefined)) {
-                            const qId = Number(item.id !== undefined ? item.id : item.question_id);
-                            const stAns = item.studentAnswer !== undefined ? item.studentAnswer : item.selected_index;
-                            wrongSet.add(qId);
-                            if (!masteredSet.has(qId)) {
-                                questionStatusMap.set(qId, { isCorrect: false, studentAnswer: stAns });
-                            }
-                        }
-                    });
-                } else if (pWrongs && typeof pWrongs === 'object') {
-                    Object.entries(pWrongs).forEach(([key, val]) => {
-                        const qId = Number(key);
-                        if (!isNaN(qId)) {
-                            const stAns = typeof val === 'object' && val !== null ? val.studentAnswer : val;
-                            wrongSet.add(qId);
-                            if (!masteredSet.has(qId)) {
-                                questionStatusMap.set(qId, { isCorrect: false, studentAnswer: stAns });
-                            }
-                        }
-                    });
-                }
-            }
-
-            // 2. Scan all regular test results (chronological order asc: initial, intermediar, tema)
-            const histResUrl = `${supabaseUrl}/rest/v1/results?or=(student_username.ilike.${encodedUser},student_name.ilike.${encodedUser})&order=created_at.asc`;
-            const pastTests = await fetchAllSupabaseRows(histResUrl, supabaseKey);
-            for (const t of (pastTests || [])) {
-                if (t.test_type && (t.test_type.startsWith('progress_') || t.test_type === 'category_coverage' || t.test_type === 'lead_diagnostic')) continue;
-                let details = t.details_json;
-                if (typeof details === 'string') {
-                    try { details = JSON.parse(details); } catch (e) { details = []; }
-                }
-                if (Array.isArray(details)) {
-                    for (const d of details) {
-                        if (d && (d.id !== undefined || d.number !== undefined)) {
-                            const qId = Number(d.id !== undefined ? d.id : d.number);
-                            const isCor = !!(d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.correctAnswer !== undefined && d.studentAnswer === d.correctAnswer));
-                            
-                            const prev = questionStatusMap.get(qId);
-                            if (isCor) {
-                                masteredSet.add(qId);
-                                wrongSet.delete(qId);
-                                questionStatusMap.set(qId, { isCorrect: true, studentAnswer: d.studentAnswer });
-                            } else {
-                                // If already mastered previously, student remains mastered.
-                                // If not yet mastered, mark as wrong with the student's answer.
-                                if (!prev || !prev.isCorrect) {
-                                    wrongSet.add(qId);
-                                    questionStatusMap.set(qId, { isCorrect: false, studentAnswer: d.studentAnswer });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            const { masteredSet, wrongSet, questionStatusMap } = buildStudentQuestionStatus(
+                pastTests,
+                practiceProgress ? practiceProgress.row : null,
+                { includeCoverage }
+            );
 
             // 3. Scan pending assigned tests for this student only if explicitly requested (e.g. from admin triage picker)
-            const includeAssigned = params.include_assigned === 'true';
+            // SECURITY: only admins may see pending homework questions (they carry correct_index + hint).
+            const includeAssigned = isAdmin && params.include_assigned === 'true';
             if (includeAssigned) {
                 try {
                     const assignedRes = await fetch(`${supabaseUrl}/rest/v1/assigned_tests?student_username=ilike.${encodedUser}&status=eq.pending&select=questions_ids`, {
@@ -211,6 +174,8 @@ exports.handler = async function(event, context) {
                     }
                     const isAssigned = status ? !!status.isAssigned : false;
                     const isCor = status ? !!status.isCorrect : false;
+                    // Defense in depth: never expose the answer key of unanswered homework to a student.
+                    const hideKey = isAssigned && !isAdmin;
                     const stAns = (status && status.studentAnswer !== null && status.studentAnswer !== undefined) 
                         ? status.studentAnswer 
                         : (isCor ? q.correct_index : null);
@@ -222,7 +187,7 @@ exports.handler = async function(event, context) {
                         code: q.code,
                         options: opts,
                         studentAnswer: stAns,
-                        correctAnswer: q.correct_index,
+                        correctAnswer: hideKey ? null : q.correct_index,
                         isCorrect: isCor,
                         isAssigned: isAssigned,
                         status: isAssigned ? 'ASIGNAT' : (isCor ? 'CORECT' : 'GRESIT'),
@@ -230,7 +195,7 @@ exports.handler = async function(event, context) {
                         category: q.category,
                         subcategory: q.subcategory,
                         image_url: q.image_url,
-                        hint: q.hint
+                        hint: hideKey ? null : q.hint
                     };
                 });
 
@@ -306,7 +271,7 @@ exports.handler = async function(event, context) {
             } else if (action === 'get_session_questions') {
                 if (!isAdmin && studentUsername) {
                     const { isStudentSubscriptionActive } = require('./_utils.js');
-                    const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, studentUsername);
+                    const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, studentUsername, (decoded && decoded.hashPrefix) || null);
                     if (!isActive) {
                         return { statusCode: 403, headers, body: JSON.stringify({ error: 'Subscription expired.' }) };
                     }
@@ -454,7 +419,7 @@ exports.handler = async function(event, context) {
                 // Verify student subscription
                 if (!isAdmin && targetStudent) {
                     const { isStudentSubscriptionActive } = require('./_utils.js');
-                    const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, targetStudent);
+                    const isActive = await isStudentSubscriptionActive(supabaseUrl, supabaseKey, targetStudent, (decoded && decoded.hashPrefix) || null);
                     if (!isActive) {
                         return { statusCode: 403, headers, body: JSON.stringify({ error: 'Abonamentul tău a expirat. Nu poți accesa întrebări de antrenament.' }) };
                     }
@@ -472,29 +437,18 @@ exports.handler = async function(event, context) {
                 const q = qData[0];
                 const isCorrect = sIdx === Number(q.correct_index);
 
-                // Auto-record answer (mastered or wrong) in category_coverage in real-time
+                // Auto-record answer (mastered or wrong) in student_practice_progress (with legacy fallback)
                 if (targetStudent) {
                     try {
-                        const safeUser = targetStudent.trim().toLowerCase().replace(/[%_]/g, '\\$&');
-                        const encodedUser = encodeURIComponent(safeUser);
-                        const covRes = await fetch(`${supabaseUrl}/rest/v1/results?student_username=ilike.${encodedUser}&test_type=eq.category_coverage&select=*&limit=1`, {
-                            headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                        });
-                        let existingRow = null;
-                        if (covRes.ok) {
-                            const covData = await covRes.json();
-                            if (covData && covData.length > 0) existingRow = covData[0];
-                        }
+                        const practiceProgress = await fetchStudentPracticeProgress(supabaseUrl, supabaseKey, targetStudent);
+                        const existingRow = practiceProgress.row;
 
-                        let wrongList = [];
-                        if (existingRow && existingRow.answers_json) {
-                            wrongList = typeof existingRow.answers_json === 'string'
-                                ? JSON.parse(existingRow.answers_json)
-                                : existingRow.answers_json;
-                            if (!Array.isArray(wrongList)) wrongList = [];
-                        }
-
-                        let masteredList = (existingRow && Array.isArray(existingRow.details_json)) ? existingRow.details_json : [];
+                        let wrongList = existingRow && Array.isArray(existingRow.raw_wrong_answers)
+                            ? [...existingRow.raw_wrong_answers]
+                            : [];
+                        let masteredList = existingRow && Array.isArray(existingRow.mastered_ids)
+                            ? [...existingRow.mastered_ids]
+                            : [];
 
                         if (isCorrect) {
                             if (!masteredList.map(Number).includes(qNum)) {
@@ -515,42 +469,17 @@ exports.handler = async function(event, context) {
                             }
                         }
 
-                        if (existingRow) {
-                            await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${existingRow.id}`, {
-                                method: 'PATCH',
-                                headers: {
-                                    'apikey': supabaseKey,
-                                    'Authorization': `Bearer ${supabaseKey}`,
-                                    'Content-Type': 'application/json'
-                                },
-                                body: JSON.stringify({
-                                    score: masteredList.length,
-                                    details_json: masteredList,
-                                    answers_json: wrongList
-                                })
-                            });
-                        } else {
-                            await fetch(`${supabaseUrl}/rest/v1/results`, {
-                                method: 'POST',
-                                headers: {
-                                    'apikey': supabaseKey,
-                                    'Authorization': `Bearer ${supabaseKey}`,
-                                    'Content-Type': 'application/json',
-                                    'Prefer': 'return=representation'
-                                },
-                                body: JSON.stringify({
-                                    student_username: targetStudent,
-                                    student_name: targetStudent,
-                                    test_type: 'category_coverage',
-                                    score: masteredList.length,
-                                    total_points: 522,
-                                    time_taken_ms: 0,
-                                    blur_count: 0,
-                                    answers_json: wrongList,
-                                    details_json: masteredList
-                                })
-                            });
-                        }
+                        const totalQCount = (existingRow && existingRow.total_points > 0)
+                            ? existingRow.total_points
+                            : await getTotalQuestionsCount(supabaseUrl, supabaseKey);
+
+                        await saveStudentPracticeProgress(supabaseUrl, supabaseKey, {
+                            studentUsername: targetStudent,
+                            masteredIds: masteredList,
+                            wrongAnswers: wrongList,
+                            totalPoints: totalQCount,
+                            legacyRowId: practiceProgress.legacyRowId
+                        });
                     } catch (err) {
                         console.error('Error auto-recording practice answer:', err);
                     }
@@ -568,7 +497,7 @@ exports.handler = async function(event, context) {
                 };
 
             } else if (action === 'sync_coverage') {
-                const { student_username, newly_mastered_ids, wrong_answers, earned_xp } = body;
+                const { student_username, newly_mastered_ids, wrong_answers } = body;
                 if (!student_username || !Array.isArray(newly_mastered_ids)) {
                     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid payload for sync_coverage.' }) };
                 }
@@ -577,29 +506,24 @@ exports.handler = async function(event, context) {
                     return { statusCode: 403, headers, body: JSON.stringify({ error: 'Unauthorized.' }) };
                 }
 
-                // Fetch existing coverage row
-                const encodedUser = encodeURIComponent(student_username);
-                const covRes = await fetch(`${supabaseUrl}/rest/v1/results?student_username=ilike.${encodedUser}&test_type=eq.category_coverage&select=*&limit=1`, {
-                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-                });
-                let existingRow = null;
-                if (covRes.ok) {
-                    const covData = await covRes.json();
-                    if (covData && covData.length > 0) existingRow = covData[0];
-                }
+                const practiceProgress = await fetchStudentPracticeProgress(supabaseUrl, supabaseKey, student_username);
+                const existingRow = practiceProgress.row;
 
-                let wrongList = [];
-                if (existingRow && existingRow.answers_json) {
-                    wrongList = typeof existingRow.answers_json === 'string' 
-                        ? JSON.parse(existingRow.answers_json) 
-                        : existingRow.answers_json;
-                    if (!Array.isArray(wrongList)) wrongList = [];
-                }
+                let wrongList = existingRow && Array.isArray(existingRow.raw_wrong_answers)
+                    ? [...existingRow.raw_wrong_answers]
+                    : [];
+                const alreadyMastered = new Set(((existingRow && existingRow.mastered_ids) || []).map(Number));
 
-                // Merge wrong_answers if passed
+                // Merge wrong_answers if passed (ignore unverified client newly_mastered_ids for non-admins;
+                // real-time server verification in check_answer already persists every newly mastered question)
                 if (Array.isArray(wrong_answers)) {
                     wrong_answers.forEach(w => {
+                        if (!w) return;
                         const qId = Number(w.id || w.question_id);
+                        if (!Number.isInteger(qId) || qId <= 0) return;
+                        // Never downgrade a question the server already verified as mastered
+                        // (older cached clients used to send stale wrong answers on exit).
+                        if (alreadyMastered.has(qId)) return;
                         const sAns = w.studentAnswer !== undefined ? w.studentAnswer : w.selected_index;
                         const exIdx = wrongList.findIndex(item => Number(item.id || item.question_id) === qId);
                         const entry = { id: qId, studentAnswer: sAns, updated_at: new Date().toISOString() };
@@ -611,56 +535,28 @@ exports.handler = async function(event, context) {
                     });
                 }
 
-                const currentSet = new Set((existingRow && existingRow.details_json) || []);
-                newly_mastered_ids.forEach(id => {
-                    const qId = Number(id);
-                    currentSet.add(qId);
-                    // If newly mastered, remove from wrong list
-                    wrongList = wrongList.filter(item => Number(item.id || item.question_id) !== qId);
-                });
-                const updatedList = Array.from(currentSet);
-
-                if (existingRow) {
-                    // Update existing row
-                    const patchRes = await fetch(`${supabaseUrl}/rest/v1/results?id=eq.${existingRow.id}`, {
-                        method: 'PATCH',
-                        headers: {
-                            'apikey': supabaseKey,
-                            'Authorization': `Bearer ${supabaseKey}`,
-                            'Content-Type': 'application/json',
-                            'Prefer': 'return=representation'
-                        },
-                        body: JSON.stringify({
-                            score: updatedList.length,
-                            details_json: updatedList,
-                            answers_json: wrongList
-                        })
+                const currentSet = new Set((existingRow && existingRow.mastered_ids) || []);
+                if (isAdmin) {
+                    newly_mastered_ids.forEach(id => {
+                        const qId = Number(id);
+                        if (Number.isInteger(qId) && qId > 0) {
+                            currentSet.add(qId);
+                            wrongList = wrongList.filter(item => Number(item.id || item.question_id) !== qId);
+                        }
                     });
-                    if (!patchRes.ok) throw new Error(await patchRes.text());
-                } else {
-                    // Insert new coverage row
-                    const insertRes = await fetch(`${supabaseUrl}/rest/v1/results`, {
-                        method: 'POST',
-                        headers: {
-                            'apikey': supabaseKey,
-                            'Authorization': `Bearer ${supabaseKey}`,
-                            'Content-Type': 'application/json',
-                            'Prefer': 'return=representation'
-                        },
-                        body: JSON.stringify({
-                            student_username: student_username,
-                            student_name: student_username,
-                            test_type: 'category_coverage',
-                            score: updatedList.length,
-                            total_points: 522,
-                            time_taken_ms: 0,
-                            blur_count: 0,
-                            answers_json: wrongList,
-                            details_json: updatedList
-                        })
-                    });
-                    if (!insertRes.ok) throw new Error(await insertRes.text());
                 }
+                const updatedList = Array.from(currentSet);
+                const totalQCount = (existingRow && existingRow.total_points > 0)
+                    ? existingRow.total_points
+                    : await getTotalQuestionsCount(supabaseUrl, supabaseKey);
+
+                await saveStudentPracticeProgress(supabaseUrl, supabaseKey, {
+                    studentUsername: student_username,
+                    masteredIds: updatedList,
+                    wrongAnswers: wrongList,
+                    totalPoints: totalQCount,
+                    legacyRowId: practiceProgress.legacyRowId
+                });
 
                 return {
                     statusCode: 200,

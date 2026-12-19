@@ -1,4 +1,5 @@
 const utils = require('./_utils');
+const { deleteAssignedProgress } = require('./_studentHistory');
 
 exports.handler = async function(event, context) {
     const headers = utils.getCorsHeaders(event);
@@ -77,11 +78,8 @@ exports.handler = async function(event, context) {
                 body: JSON.stringify({ status: 'pending', deadline: newDeadline })
             });
             
-            // Clean up any remaining progress row just in case
-            await fetch(`${supabaseUrl}/rest/v1/results?test_type=eq.progress_${assignedTestId}`, {
-                method: 'DELETE',
-                headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
-            });
+            // Clean up any remaining progress row (both normalized assigned_test_progress and legacy results)
+            await deleteAssignedProgress(supabaseUrl, supabaseKey, { assignedTestId });
         }
 
         return {
