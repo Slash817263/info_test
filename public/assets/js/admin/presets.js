@@ -575,13 +575,14 @@ function renderPresetSelectedPreview() {
         else if (typeof q.options_json === 'string') try { opts = JSON.parse(q.options_json); } catch(e){ opts = []; }
         if (!Array.isArray(opts)) opts = [];
 
+        const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
         const optsHtml = opts.length > 0 ? `
             <div class="preset-opts-grid">
                 ${opts.map((opt, optIdx) => {
                     const isCorrect = optIdx === q.correct_index;
                     const optLetter = String.fromCharCode(65 + optIdx);
-                    const isCodeOpt = R ? R.isCodeOption(opt, q.type) : false;
-                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
+                    const isCodeOpt = optCodeModes.length > optIdx ? optCodeModes[optIdx] : (R ? R.isCodeOption(opt, q.type) : false);
+                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory, isCodeOpt) : escapeHtml(opt);
                     return `
                         <div class="preset-opt-row ${isCorrect ? 'opt-correct' : ''} ${isCodeOpt ? 'code-option' : ''}">
                             <span><strong>${optLetter}.</strong> ${optInner}</span>

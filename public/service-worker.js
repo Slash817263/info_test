@@ -1,11 +1,11 @@
-const CACHE_NAME = 'acade-quiz-v18';
+const CACHE_NAME = 'acade-quiz-v19';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/assets/css/style.css?v=5',
-  '/assets/js/content-renderer.js?v=2',
-  '/assets/js/app.js?v=7',
+  '/assets/css/style.css?v=6',
+  '/assets/js/content-renderer.js?v=3',
+  '/assets/js/app.js?v=8',
   '/assets/js/api.js',
   '/assets/js/auth.js',
   '/assets/js/dom.js',

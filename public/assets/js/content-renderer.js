@@ -273,7 +273,7 @@
         if (String(subcategory || '').trim().toLowerCase() === 'pseudocod') return true;
         if (!code) return false;
         const s = String(code);
-        return /←|<-|\b(?:citește|citeste|scrie|execută|executa|sfârșit|sfarsit)\b|cât\s+timp|cat\s+timp|\bdacă\b|\bdaca\b|\bpentru\b.*\bexecut/i.test(s);
+        return /←|(?:\s<-\s)|\b(?:citește|citeste|scrie|execută|executa|sfârșit|sfarsit)\b|cât\s+timp|cat\s+timp|\bdacă\b|\bdaca\b|\bpentru\b.*\bexecut/i.test(s);
     }
 
     function formatPlainChunkWithBackticks(text) {
@@ -327,45 +327,134 @@
         return `<pre class="${langClass}${extraPre}" style="background:transparent; margin:0; padding:0;"><code class="${langClass}${extraCode}">${codeHtml}</code></pre>`;
     }
 
+    function stripQuotedLiterals(s) {
+        return s.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'(?:[^'\\]|\\.)*'/g, "''");
+    }
+
+    function isNaturalLanguageProse(s) {
+        const unquoted = stripQuotedLiterals(s);
+        if (/[ăâîșțĂÂÎȘȚ]/.test(unquoted)) return true;
+        if (/^a\s+\d+-a$/i.test(s)) return true;
+        if (/\b(?:este|sunt|care|trebuie|putem|avea|nodul|nodurile|muchia|muchiile|graful|subgraful|variabila|secventa|instructiunea|eroare|nimic|infinit|adevarat|fals|toate|niciuna|niciunul|sau|cel\s+mai|elementelor|vectorului|numar|divizor|multiplu|puterea)\b/i.test(unquoted)) {
+            return true;
+        }
+        if (/\b[A-Za-z]{2,}\s+[a-z]{2,}\s+[a-z]{2,}\s+[a-z]{2,}\b/.test(unquoted) && !/[{}()\[\]=<>]|<<|>>|->/.test(unquoted)) {
+            return true;
+        }
+        return false;
+    }
+
     function isCodeOption(optText, qType) {
         if (optText === null || optText === undefined) return false;
         const s = String(optText).trim();
         if (!s) return false;
 
-        // Guard against KaTeX expressions/matrices (which often contain ';', '$', or '\begin{')
+        // 1. Guard against KaTeX expressions/matrices
         if (s.includes('$') || /\\begin\{|\\\(|\\\[/.test(s)) {
             return false;
         }
 
-        if (s.includes('\n')) return true;
+        // 2. Inline backticks embedded in rich prose must go through renderRichTextHtml
+        if (s.includes('`')) {
+            return false;
+        }
 
-        // Clear statement/operator syntax (C++ / pseudocode)
-        if (/[;{}]|<<|>>|←|->|==|!=|<=|>=|&&|\|\||\+\+|--|\+=|-=|\*=|\/=|%=/.test(s)) {
+        const unquoted = stripQuotedLiterals(s);
+        const pseudo = isPseudocode(s);
+
+        // 3. Multiline code/pseudocode blocks
+        if (s.includes('\n')) {
+            if (!pseudo && isNaturalLanguageProse(s) && !/[;{}]/.test(unquoted)) return false;
             return true;
         }
 
-        const hasDiacritics = /[ăâîșțĂÂÎȘȚ]/.test(s);
-        if (hasDiacritics) return false;
+        // 4. Natural-language Romanian prose guard (before operator/semicolon checks)
+        if (!pseudo && isNaturalLanguageProse(s)) return false;
 
-        // C++ keywords / standard functions (only when no Romanian prose diacritics)
-        if (/\b(?:for|while|if|else|return|int|long|char|bool|void|double|float|struct|cout|cin|endl|printf|scanf|strlen|strcpy|strncpy|strcmp|strcat|strchr|strstr|strtok|ifstream|ofstream|sizeof|nullptr)\b/.test(s)) {
+        // 5. Bare mathematical set like "{4}" or "{2, 5}" or "{biologie, mate, info}"
+        if (/^\{\s*[^;={}()]+?\s*\}$/.test(s) && !/[;=]/.test(s)) return false;
+
+        // 6. Plain numbers, numeric lists, pure symbol/digit outputs, masked words, single punctuation, language labels
+        if (/^C(?:\/C\+\+|\+\+)$/i.test(s)) return false;
+        if (s.length <= 2 && /^[^a-zA-Z0-9]+$/.test(s)) return false;
+        if (/^[+-]?\d+(?:[.,]\d+)?(?:\s*[,; ]\s*[+-]?\d+(?:[.,]\d+)?)*$/.test(s)) return false;
+        if (/^[\s+\-0-9*#@!.,:;?]+$/.test(s)) return false;
+        if (/^\(\s*[+-]?\d+(?:\s*,\s*[+-]?\d+)+\s*\)(?:\s*,\s*\(\s*[+-]?\d+(?:\s*,\s*[+-]?\d+)+\s*\))*$/.test(s)) return false;
+        if (/^-?[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)+$/.test(s) && /[A-Z]{2,}/.test(s)) return false;
+
+        // Guard masked-asterisk outputs unless clearly a C++ declaration/statement (e.g. char *s[10][21];)
+        const hasDeclOrStmt = /[;=]/.test(unquoted) || /\b(?:char|int|long|short|float|double|void|bool|struct|const|unsigned|signed)\b/.test(unquoted);
+        if (!hasDeclOrStmt) {
+            if (/\*\*/.test(unquoted) || /(?:^|\s)\*[a-zA-Z]|[a-zA-Z]\*(?:\s|$)/.test(unquoted)) return false;
+            if (/[A-Za-z0-9]{2,}\*[A-Za-z0-9]{2,}/.test(unquoted) && !/[.=<>()\[\];,+\/\-% ]/.test(unquoted)) return false;
+            if (/^\d+\s+[^\s]*\*[^\s]*$/.test(unquoted)) return false;
+        }
+
+        // 7. Clear statement/operator syntax (C++ / pseudocode)
+        if (/[;{}]|<<|>>|←|->|==|!=|<=|>=|&&|\|\||\+=|-=|\*=|\/=|%=/.test(unquoted)) {
+            return true;
+        }
+        if (/[a-zA-Z_]\w*(?:\[[^\]]*\])*\s*(?:\+\+|--)|(?:\+\+|--)\s*[a-zA-Z_]\w*/.test(unquoted)) {
             return true;
         }
 
-        // Pure short C++ expressions: comparisons/assignments (e.g. i < j, x > 0), indexing (v[i]), member/call (f.close(), p(n))
-        if (/^[a-zA-Z_]\w*\s*\[[^\]]+\](\s*\[[^\]]+\])?$/.test(s)) return true;
-        if (/^[a-zA-Z_]\w*\.[a-zA-Z_]\w*\s*(?:\([^)]*\))?$/.test(s)) return true;
-        if (/^[a-zA-Z_]\w*\s*\([^)]*\)$/.test(s) && !/^O\(/.test(s)) return true;
-        if (/^[a-zA-Z0-9_\[\].()\s+\-*/%<>!=&|^']+$/.test(s) && /[a-zA-Z_]/.test(s) && /[<>%=]/.test(s)) {
+        // 8. C++ keywords / standard functions
+        if (/\b(?:for|while|if|else|return|int|long|short|unsigned|signed|char|bool|void|double|float|struct|string|const|static|switch|case|break|continue|do|cout|cin|endl|printf|scanf|strlen|strcpy|strncpy|strcmp|strcat|strchr|strstr|strtok|ifstream|ofstream|sizeof|nullptr|sqrt|abs|fabs|floor|ceil|pow)\b/.test(unquoted)) {
+            return true;
+        }
+
+        // 9. Chained member / array / function-call access (no space before [ so "muchia [2,6]" never matches)
+        if (/^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*|\[\s*[^\]]+\s*\]|\([^)]*\))+$/.test(s) && !/^O\(/.test(s)) {
+            return true;
+        }
+
+        // 10. Pure C++ arithmetic / comparison / call expressions
+        if (
+            /^[a-zA-Z0-9_\[\].()\s+\-*/%<>!=&|^'"]+$/.test(s) &&
+            /[+\-*/%<>!=&|^]/.test(unquoted) &&
+            !/\b[a-zA-Z]+\s+[a-zA-Z0-9]+\b/.test(unquoted) &&
+            (
+                /[a-zA-Z_]\w*(?:\(|\[|\.)/.test(unquoted) ||
+                /[<>%]/.test(unquoted) ||
+                /'[^']+'/.test(s) ||
+                (!/\b[a-zA-Z]{3,}\b/.test(unquoted) && /[a-zA-Z_]/.test(unquoted) && !/^[a-zA-Z]-[a-zA-Z]$/.test(s))
+            )
+        ) {
             return true;
         }
 
         return false;
     }
 
-    function renderOptionHtml(optText, qType, subcategory) {
+    function resolveOptionsCodeModes(options, qType) {
+        if (!Array.isArray(options) || options.length === 0) return [];
+        const flags = options.map(o => isCodeOption(o, qType));
+        const trueCount = flags.filter(Boolean).length;
+        if (trueCount === 0 || trueCount === flags.length) return flags;
+
+        const isPromotableSibling = (opt) => {
+            const s = String(opt || '').trim();
+            if (!s || s.includes('$') || s.includes('`') || /\\begin\{|\\\(|\\\[/.test(s)) return false;
+            if (isNaturalLanguageProse(s)) return false;
+            if (/^[a-zA-Z_]\w*$/.test(s)) return true;
+            return /^[a-zA-Z0-9_\[\].()+\-*/%<>!=&|^'\s]+$/.test(s) &&
+                !/^[+-]?\d+(?:[.,]\d+)?$/.test(s) &&
+                !/\b[A-Za-z]+\s+[A-Za-z0-9]+/.test(s) &&
+                !/^\[[^\]]+\]$/.test(s);
+        };
+
+        const nonProseCount = options.filter(o => !isNaturalLanguageProse(String(o || '').trim())).length;
+        const allNonProsePromotable = options.every((o, i) => flags[i] || isNaturalLanguageProse(String(o || '').trim()) || isPromotableSibling(o));
+        if (trueCount >= Math.ceil(nonProseCount / 2) || allNonProsePromotable) {
+            return options.map((opt, idx) => flags[idx] || isPromotableSibling(opt));
+        }
+        return flags;
+    }
+
+    function renderOptionHtml(optText, qType, subcategory, forceCodeMode) {
         if (optText === null || optText === undefined) return '';
-        if (isCodeOption(optText, qType)) {
+        const asCode = typeof forceCodeMode === 'boolean' ? forceCodeMode : isCodeOption(optText, qType);
+        if (asCode) {
             const clean = normalizeCodeText(optText);
             const pseudo = isPseudocode(clean, subcategory);
             const langClass = pseudo ? 'language-none' : 'language-cpp';
@@ -425,6 +514,7 @@
         renderRichTextHtml,
         renderCodeBlockHtml,
         isCodeOption,
+        resolveOptionsCodeModes,
         renderOptionHtml,
         enhanceContainer
     };

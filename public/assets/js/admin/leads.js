@@ -71,7 +71,7 @@ function renderLeads() {
     if (!tbody) return;
 
     tbody.innerHTML = allLeads.map(lead => {
-        const total = lead.total_points || 30;
+        const total = lead.total_points || 20;
         const score = lead.score || 0;
         const pct = (total === 100) ? Math.round(score) : Math.round((score / total) * 100);
         let badgeClass = 'badge-beginner';
@@ -86,6 +86,10 @@ function renderLeads() {
         if (!Array.isArray(leadDetails)) leadDetails = [];
 
         const [cat1, cat2] = extractWeakTopics(leadDetails);
+        const flaggedCount = leadDetails.filter(d => d && (d.flagged === true || d.isFlagged === true)).length;
+        const flaggedPillHtml = flaggedCount > 0
+            ? `<button class="btn btn-secondary btn-flagged-pill" onclick="openLeadDetails(${lead.id}, 'flagged')" title="Vezi întrebările marcate cu steguleț de lead">🚩 ${flaggedCount}</button>`
+            : '';
 
         const phoneClean = (lead.student_username || '').replace(/[^0-9+]/g, '');
         const waNumber = phoneClean.startsWith('+') ? phoneClean.substring(1) : (phoneClean.startsWith('0') ? '40' + phoneClean.substring(1) : phoneClean);
@@ -123,6 +127,7 @@ function renderLeads() {
                 <td style="text-align: center; font-size: 12px; color: var(--text-secondary);">${dateStr}</td>
                 <td style="text-align: center; padding-right: 20px;">
                     <div style="display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
+                        ${flaggedPillHtml}
                         <button class="btn btn-secondary" onclick="openLeadDetails(${lead.id})" style="padding: 6px 12px; font-size: 12px;" title="Vezi detalii întrebări">
                             👁️ Detalii
                         </button>
@@ -139,19 +144,16 @@ function renderLeads() {
     }).join('');
 }
 
-function openLeadDetails(leadId) {
+function openLeadDetails(leadId, defaultFilter = 'all') {
     const lead = allLeads.find(l => l.id === leadId);
     if (!lead) return;
 
     currentSelectedResult = lead;
-    currentDetailsFilter = 'all';
+    currentDetailsFilter = defaultFilter;
 
     const modal = document.getElementById('modal-details');
     const modalTitle = document.getElementById('details-student-name') || document.getElementById('details-modal-title');
     const subtitle = document.getElementById('details-student-meta') || document.getElementById('details-modal-subtitle');
-
-    if (modalTitle) modalTitle.textContent = `Raport Lead: ${lead.student_name || 'Fără nume'}`;
-    if (subtitle) subtitle.textContent = `Telefon: ${lead.student_username || '-'} • Scor: ${lead.score || 0}/${lead.total_points || 30} • Timp: ${formatTime(lead.time_taken_ms || 0)} • ${lead.blur_count || 0} pierderi focus`;
 
     let details = lead.details_json;
     if (typeof details === 'string') {
@@ -162,20 +164,29 @@ function openLeadDetails(leadId) {
     const totalQs = details.length;
     const correctQs = details.filter(d => d && (d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.studentAnswer === d.correctAnswer))).length;
     const wrongQs = totalQs - correctQs;
+    const flaggedQs = details.filter(d => d && (d.flagged === true || d.isFlagged === true)).length;
+    const flaggedMeta = flaggedQs > 0 ? ` • 🚩 ${flaggedQs} ${flaggedQs === 1 ? 'marcată' : 'marcate'}` : '';
+
+    if (modalTitle) modalTitle.textContent = `Raport Lead: ${lead.student_name || 'Fără nume'}`;
+    if (subtitle) subtitle.textContent = `Telefon: ${lead.student_username || '-'} • Scor: ${lead.score || 0}/${lead.total_points || 20}${flaggedMeta} • Timp: ${formatTime(lead.time_taken_ms || 0)} • ${lead.blur_count || 0} pierderi focus`;
 
     const countAllEl = document.getElementById('count-all');
     const countWrongEl = document.getElementById('count-wrong');
     const countCorrectEl = document.getElementById('count-correct');
+    const countFlaggedEl = document.getElementById('count-flagged');
+    const filterBtnFlagged = document.getElementById('filter-btn-flagged');
     if (countAllEl) countAllEl.textContent = totalQs;
     if (countWrongEl) countWrongEl.textContent = wrongQs;
     if (countCorrectEl) countCorrectEl.textContent = correctQs;
+    if (countFlaggedEl) countFlaggedEl.textContent = flaggedQs;
+    if (filterBtnFlagged) filterBtnFlagged.style.display = '';
 
     // Reset filter buttons UI
     document.querySelectorAll('.details-filter-btn').forEach(btn => btn.classList.remove('active'));
-    const defaultFilterBtn = document.getElementById('filter-btn-all');
+    const defaultFilterBtn = document.getElementById('filter-btn-' + defaultFilter);
     if (defaultFilterBtn) defaultFilterBtn.classList.add('active');
 
-    renderDetailsList(details, 'all');
+    renderDetailsList(details, defaultFilter);
     if (modal) modal.style.display = 'flex';
 }
 window.openLeadDetails = openLeadDetails;

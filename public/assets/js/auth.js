@@ -823,7 +823,9 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
         const isOk = d.isCorrect;
         const badge = isOk ? `<span style="color:var(--accent-green); font-weight:bold; font-size:12px;">✔️ Corect</span>` : `<span style="color:var(--accent-red); font-weight:bold; font-size:12px;">❌ Greșit</span>`;
 
-        const optsHtml = (d.options || []).map((optText, optIdx) => {
+        const dOpts = d.options || [];
+        const dOptCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(dOpts, d.type) : [];
+        const optsHtml = dOpts.map((optText, optIdx) => {
             const isStudentChoice = d.studentAnswer === optIdx;
             const isCorrectChoice = d.correctAnswer === optIdx;
             let optClass = '';
@@ -836,8 +838,8 @@ export function generateHistoryDetailsHTML(details, htId = '', isIntermediate = 
                 tagHtml = `<span class="detail-opt-tag tag-wrong">Ales de tine</span>`;
             }
 
-            const optInner = R ? R.renderOptionHtml(optText, d.type, d.subcategory) : escapeHtml(optText);
-            const isCodeOpt = R ? R.isCodeOption(optText, d.type) : false;
+            const isCodeOpt = dOptCodeModes.length > optIdx ? dOptCodeModes[optIdx] : (R ? R.isCodeOption(optText, d.type) : false);
+            const optInner = R ? R.renderOptionHtml(optText, d.type, d.subcategory, isCodeOpt) : escapeHtml(optText);
             return `<div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}"><span><strong>${String.fromCharCode(65 + optIdx)}.</strong> ${optInner}</span>${tagHtml}</div>`;
         }).join('');
 
@@ -1032,7 +1034,9 @@ export function renderStudentCategoryQuestionsList(details, filter) {
         const diffLabel = diffMap[item.difficulty] || item.difficulty || 'Normal';
 
         const R = window.AcaDeRenderer;
-        const optsHtml = (item.options || []).map((optText, optIdx) => {
+        const itemOpts = item.options || [];
+        const itemOptCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(itemOpts, item.type) : [];
+        const optsHtml = itemOpts.map((optText, optIdx) => {
             const isStudentChoice = item.studentAnswer === optIdx;
             const isCorrectChoice = item.correctAnswer === optIdx;
 
@@ -1048,8 +1052,8 @@ export function renderStudentCategoryQuestionsList(details, filter) {
             }
 
             const optLetter = String.fromCharCode(65 + optIdx);
-            const isCodeOpt = R ? R.isCodeOption(optText, item.type) : false;
-            const optInner = R ? R.renderOptionHtml(optText, item.type, item.subcategory) : escapeHtml(optText);
+            const isCodeOpt = itemOptCodeModes.length > optIdx ? itemOptCodeModes[optIdx] : (R ? R.isCodeOption(optText, item.type) : false);
+            const optInner = R ? R.renderOptionHtml(optText, item.type, item.subcategory, isCodeOpt) : escapeHtml(optText);
             return `
                 <div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}">
                     <span><strong>${optLetter}.</strong> ${optInner}</span>

@@ -114,6 +114,7 @@ async function openDetailsModal(resultId, defaultFilter = 'all') {
     const totalQs = details.length;
     const correctQs = details.filter(d => d && (d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.studentAnswer === d.correctAnswer))).length;
     const wrongQs = totalQs - correctQs;
+    const flaggedQs = details.filter(d => d && (d.flagged === true || d.isFlagged === true)).length;
 
     const pct = Math.round((r.score / r.total_points) * 100) || 0;
     const testInfo = getAdminTestInfo(r);
@@ -124,12 +125,17 @@ async function openDetailsModal(resultId, defaultFilter = 'all') {
     );
     const aftGrade = isAft9 ? (totalQs === 9 ? Math.min(10, correctQs + 1) : Math.round(Number(r.score) / 10)) : null;
     const aftMeta = aftGrade !== null ? ` • Nota AFT: ${aftGrade},00/10 (1p oficiu)` : '';
+    const flaggedMeta = flaggedQs > 0 ? ` • 🚩 ${flaggedQs} ${flaggedQs === 1 ? 'marcată' : 'marcate'}` : '';
     document.getElementById('details-student-name').textContent = `Rezultat: ${r.student_name || r.student_username || 'Anonim'}`;
-    document.getElementById('details-student-meta').textContent = `${testTitle} • Scor: ${r.score || 0}/${r.total_points || 0} (${pct}%)${aftMeta} • Timp: ${formatTime(r.time_taken_ms || 0)} • ${r.blur_count || 0} pierderi focus`;
+    document.getElementById('details-student-meta').textContent = `${testTitle} • Scor: ${r.score || 0}/${r.total_points || 0} (${pct}%)${aftMeta}${flaggedMeta} • Timp: ${formatTime(r.time_taken_ms || 0)} • ${r.blur_count || 0} pierderi focus`;
 
     document.getElementById('count-all').textContent = totalQs;
     document.getElementById('count-wrong').textContent = wrongQs;
     document.getElementById('count-correct').textContent = correctQs;
+    const filterBtnFlagged = document.getElementById('filter-btn-flagged');
+    const countFlaggedEl = document.getElementById('count-flagged');
+    if (filterBtnFlagged) filterBtnFlagged.style.display = '';
+    if (countFlaggedEl) countFlaggedEl.textContent = flaggedQs;
 
     // Reset filter buttons UI
     document.querySelectorAll('.details-filter-btn').forEach(btn => btn.classList.remove('active'));
@@ -170,13 +176,18 @@ function renderDetailsList(details, filter) {
     const filtered = details.filter(d => {
         if (!d) return false;
         const isOk = d.isCorrect === true || d.is_correct === true || d.correct === true || (d.studentAnswer !== null && d.studentAnswer !== undefined && d.studentAnswer === d.correctAnswer);
+        const isFlagged = d.flagged === true || d.isFlagged === true;
         if (filter === 'wrong') return !isOk;
         if (filter === 'correct') return isOk;
+        if (filter === 'flagged') return isFlagged;
         return true;
     });
 
     if (filtered.length === 0) {
-        container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-secondary);">Nicio întrebare găsită pentru filtrul selectat.</div>`;
+        const emptyMsg = filter === 'flagged'
+            ? 'Elevul nu a marcat cu steguleț nicio întrebare la acest test.'
+            : 'Nicio întrebare găsită pentru filtrul selectat.';
+        container.innerHTML = `<div style="text-align:center; padding:30px; color:var(--text-secondary);">${emptyMsg}</div>`;
         return;
     }
 
@@ -184,6 +195,7 @@ function renderDetailsList(details, filter) {
     const html = filtered.map((item, idx) => {
         if (!item) return '';
         const isOk = item.isCorrect === true || item.is_correct === true || item.correct === true || (item.studentAnswer !== null && item.studentAnswer !== undefined && item.studentAnswer === item.correctAnswer);
+        const isFlagged = item.flagged === true || item.isFlagged === true;
         const statusBadge = isOk
             ? `<span class="score-badge score-excellent">✔️ Corect</span>`
             : `<span class="score-badge score-low">❌ Greșit</span>`;
@@ -191,7 +203,9 @@ function renderDetailsList(details, filter) {
         const diffMap = { easy: 'Ușoară', medium: 'Medie', hard: 'Grea' };
         const diffLabel = diffMap[item.difficulty] || item.difficulty || 'Normal';
 
-        const optsHtml = (item.options || []).map((optText, optIdx) => {
+        const itemOpts = item.options || [];
+        const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(itemOpts, item.type) : [];
+        const optsHtml = itemOpts.map((optText, optIdx) => {
             const isStudentChoice = item.studentAnswer === optIdx;
             const isCorrectChoice = item.correctAnswer === optIdx;
 
@@ -207,8 +221,8 @@ function renderDetailsList(details, filter) {
             }
 
             const optLetter = String.fromCharCode(65 + optIdx); // A, B, C, D
-            const isCodeOpt = R ? R.isCodeOption(optText, item.type) : false;
-            const optInner = R ? R.renderOptionHtml(optText, item.type, item.subcategory) : escapeHtml(optText);
+            const isCodeOpt = optCodeModes.length > optIdx ? optCodeModes[optIdx] : (R ? R.isCodeOption(optText, item.type) : false);
+            const optInner = R ? R.renderOptionHtml(optText, item.type, item.subcategory, isCodeOpt) : escapeHtml(optText);
             return `
                         <div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}">
                             <span><strong>${optLetter}.</strong> ${optInner}</span>
@@ -231,11 +245,12 @@ function renderDetailsList(details, filter) {
         const textHtml = R ? R.renderRichTextHtml(item.text) : escapeHtml(formatQuestionText(item.text));
 
         return `
-                    <div class="detail-card ${isOk ? 'correct' : 'wrong'}" style="overflow: hidden;">
+                    <div class="detail-card ${isOk ? 'correct' : 'wrong'}${isFlagged ? ' is-flagged' : ''}" style="overflow: hidden;">
                         <div class="detail-header">
                             <div>
                                 <span style="font-weight:700; color:var(--accent-purple); font-size:13px;">#${item.number || (idx + 1)}</span>
                                 <span class="badge" style="background:rgba(255,255,255,0.05); color:var(--text-secondary); margin-left:6px;">Dificultate: ${diffLabel}</span>
+                                ${isFlagged ? `<span class="badge badge-flagged" style="margin-left:6px;">🚩 Marcată de elev</span>` : ''}
                             </div>
                             <div>${statusBadge}</div>
                         </div>

@@ -272,8 +272,9 @@ export function renderResults(results) {
         const icon = d.isCorrect ? '✓' : '✗';
         const studentOptText = d.studentAnswer !== null ? (d.options[d.studentAnswer] || '—') : '—';
         const correctOptText = d.options[d.correctAnswer] || '—';
-        const renderedStudentOpt = (d.studentAnswer !== null && R) ? R.renderOptionHtml(studentOptText, d.type, d.subcategory) : escapeHtml(studentOptText);
-        const renderedCorrectOpt = (d.options[d.correctAnswer] !== undefined && R) ? R.renderOptionHtml(correctOptText, d.type, d.subcategory) : escapeHtml(correctOptText);
+        const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(d.options || [], d.type) : [];
+        const renderedStudentOpt = (d.studentAnswer !== null && R) ? R.renderOptionHtml(studentOptText, d.type, d.subcategory, optCodeModes[d.studentAnswer]) : escapeHtml(studentOptText);
+        const renderedCorrectOpt = (d.options[d.correctAnswer] !== undefined && R) ? R.renderOptionHtml(correctOptText, d.type, d.subcategory, optCodeModes[d.correctAnswer]) : escapeHtml(correctOptText);
         const detail = d.isCorrect
             ? `<div style="color:var(--accent-green);">Răspuns corect: <strong>${renderedCorrectOpt}</strong></div>`
             : `<div style="margin-bottom:4px; color:var(--accent-red);">Răspunsul tău: <strong>${renderedStudentOpt}</strong></div><div style="color:var(--accent-green);">Răspuns corect: <strong>${renderedCorrectOpt}</strong></div>`;

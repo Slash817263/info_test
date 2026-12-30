@@ -37,8 +37,15 @@ exports.handler = async function(event, context) {
             blur_count,
             answers_json,
             question_ids,
+            flagged_question_ids,
             gdpr_consent
         } = body;
+
+        const flaggedIdSet = new Set(
+            (Array.isArray(flagged_question_ids) ? flagged_question_ids : [])
+                .map(id => Number(id))
+                .filter(n => Number.isInteger(n) && n > 0)
+        );
 
         // Validation
         const cleanFirst = (first_name || '').trim();
@@ -79,7 +86,7 @@ exports.handler = async function(event, context) {
             };
         }
 
-        if (!Array.isArray(answers_json) || !Array.isArray(question_ids) || question_ids.length === 0 || question_ids.length > 30 || answers_json.length !== question_ids.length) {
+        if (!Array.isArray(answers_json) || !Array.isArray(question_ids) || question_ids.length === 0 || question_ids.length > 20 || answers_json.length !== question_ids.length) {
             return {
                 statusCode: 400,
                 headers,
@@ -122,9 +129,9 @@ exports.handler = async function(event, context) {
                 body: JSON.stringify({ error: 'Setul de întrebări nu aparține testului inițial.' })
             };
         }
-        // The public diagnostic must contain the full Initial set (min(30, pool)), otherwise a visitor
+        // The public diagnostic must contain the full Initial set (min(20, pool)), otherwise a visitor
         // could submit a single known question and get an inflated score that later becomes an official result.
-        let initialPool = 30;
+        let initialPool = 20;
         try {
             const countRes = await fetch(`${supabaseUrl}/rest/v1/questions?select=id&exam_type=ilike.*Initial*`, {
                 method: 'HEAD',
@@ -136,7 +143,7 @@ exports.handler = async function(event, context) {
         } catch (e) {
             console.warn('[submit-lead] Initial pool count fallback:', e);
         }
-        if (uniqueIds.length !== Math.min(30, initialPool)) {
+        if (uniqueIds.length !== Math.min(20, initialPool)) {
             return {
                 statusCode: 400,
                 headers,
@@ -155,6 +162,9 @@ exports.handler = async function(event, context) {
             medium: { c: 0, t: 0 },
             hard: { c: 0, t: 0 }
         };
+
+        const categoryStatsJson = {};
+        let flaggedCount = 0;
 
         const evaluatedDetails = question_ids.map((qid, idx) => {
             const q = qMap.get(Number(qid));
@@ -176,6 +186,14 @@ exports.handler = async function(event, context) {
                 if (stats[diff]) stats[diff].c += 1;
             }
 
+            const catKey = q.category || 'Diverse';
+            if (!categoryStatsJson[catKey]) categoryStatsJson[catKey] = { seen: 0, correct: 0 };
+            categoryStatsJson[catKey].seen += 1;
+            if (isCorrect) categoryStatsJson[catKey].correct += 1;
+
+            const isFlagged = flaggedIdSet.has(Number(q.id));
+            if (isFlagged) flaggedCount += 1;
+
             return {
                 number: idx + 1,
                 id: q.id,
@@ -189,16 +207,33 @@ exports.handler = async function(event, context) {
                 category: q.category,
                 subcategory: q.subcategory,
                 image_url: q.image_url,
-                hint: q.hint
+                hint: q.hint,
+                flagged: isFlagged
             };
         }).filter(Boolean);
+
+        if (flaggedCount > 0) {
+            categoryStatsJson._meta = { flagged_count: flaggedCount };
+        }
 
         score = Math.min(100, Math.max(0, Math.round(score)));
         const timeNum = Number(time_taken_ms) || 0;
         const blurNum = Number(blur_count) || 0;
 
         // Save into results table as a lead_diagnostic record
-        const insertRes = await fetch(`${supabaseUrl}/rest/v1/results`, {
+        const leadInsertBody = {
+            student_name: fullName,
+            student_username: cleanPhone,
+            test_type: 'lead_diagnostic',
+            score: score,
+            total_points: totalPoints,
+            time_taken_ms: timeNum,
+            blur_count: blurNum,
+            answers_json: answers_json,
+            details_json: evaluatedDetails,
+            category_stats_json: categoryStatsJson
+        };
+        let insertRes = await fetch(`${supabaseUrl}/rest/v1/results`, {
             method: 'POST',
             headers: {
                 'apikey': supabaseKey,
@@ -206,18 +241,27 @@ exports.handler = async function(event, context) {
                 'Content-Type': 'application/json',
                 'Prefer': 'return=representation'
             },
-            body: JSON.stringify({
-                student_name: fullName,
-                student_username: cleanPhone,
-                test_type: 'lead_diagnostic',
-                score: score,
-                total_points: totalPoints,
-                time_taken_ms: timeNum,
-                blur_count: blurNum,
-                answers_json: answers_json,
-                details_json: evaluatedDetails
-            })
+            body: JSON.stringify(leadInsertBody)
         });
+
+        if (!insertRes.ok) {
+            const firstErr = await insertRes.text();
+            if (/category_stats_json|column/i.test(firstErr)) {
+                const { category_stats_json, ...legacyLeadBody } = leadInsertBody;
+                insertRes = await fetch(`${supabaseUrl}/rest/v1/results`, {
+                    method: 'POST',
+                    headers: {
+                        'apikey': supabaseKey,
+                        'Authorization': `Bearer ${supabaseKey}`,
+                        'Content-Type': 'application/json',
+                        'Prefer': 'return=representation'
+                    },
+                    body: JSON.stringify(legacyLeadBody)
+                });
+            } else {
+                throw new Error(`Failed to save lead: ${firstErr}`);
+            }
+        }
 
         if (!insertRes.ok) {
             const errText = await insertRes.text();

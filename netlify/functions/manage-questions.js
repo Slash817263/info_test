@@ -107,8 +107,8 @@ exports.handler = async function(event, context) {
 
         } else if (method === 'PUT') {
             const id = params.id;
-            if (!id) {
-                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Missing question id.' }) };
+            if (!id || !/^\d+$/.test(String(id).trim())) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid numeric question id.' }) };
             }
 
             const body = JSON.parse(event.body || '{}');
@@ -182,8 +182,8 @@ exports.handler = async function(event, context) {
 
         } else if (method === 'DELETE') {
             const id = params.id;
-            if (!id) {
-                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Missing question id.' }) };
+            if (!id || !/^\d+$/.test(String(id).trim())) {
+                return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid numeric question id.' }) };
             }
 
             const response = await fetch(`${supabaseUrl}/rest/v1/questions?id=eq.${id}`, {

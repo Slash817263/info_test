@@ -1249,7 +1249,7 @@ async function runAllTests() {
             const rPublicInit = await fetchQMod.handler({ httpMethod: 'GET', headers: {}, queryStringParameters: { type: 'initial' } });
             assertEqual(rPublicInit.statusCode, 200, 'fetch-questions: ?type=initial public returnează 200');
             const pubInitList = JSON.parse(rPublicInit.body);
-            assertEqual(pubInitList.length, 30, 'fetch-questions: ?type=initial public este limitat la maxim 30 întrebări');
+            assertEqual(pubInitList.length, 20, 'fetch-questions: ?type=initial public este limitat la maxim 20 întrebări');
             assert(pubInitList.every(q => q.hint === null && q.correct_index === undefined), 'fetch-questions: ?type=initial public nu expune hint sau correct_index');
             assert((rPublicInit.headers['Access-Control-Allow-Headers'] || '').includes('Authorization'), 'fetch-questions: CORS include Authorization header');
 
@@ -1277,11 +1277,11 @@ async function runAllTests() {
                 headers: {},
                 body: JSON.stringify({
                     first_name: 'Ana', last_name: 'Pop', phone: '0712345678', gdpr_consent: true,
-                    question_ids: Array.from({ length: 31 }, (_, i) => i + 1),
-                    answers_json: Array(31).fill(0)
+                    question_ids: Array.from({ length: 21 }, (_, i) => i + 1),
+                    answers_json: Array(21).fill(0)
                 })
             });
-            assertEqual(rLeadTooMany.statusCode, 400, 'submit-lead: respinge >30 întrebări cu 400');
+            assertEqual(rLeadTooMany.statusCode, 400, 'submit-lead: respinge >20 întrebări cu 400');
 
             const rLeadDup = await submitLeadMod.handler({
                 httpMethod: 'POST',
@@ -1797,6 +1797,21 @@ async function runAllTests() {
         assert(!rendererMod.isCodeOption('$\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$', 'code'), 'ContentRenderer: matricea KaTeX NU este clasificată ca opțiune de cod');
         assert(rendererMod.isCodeOption('i < j', 'code'), 'ContentRenderer: expresia "i < j" este clasificată ca opțiune de cod');
         assert(rendererMod.isCodeOption('cout << "Salut";', 'grid'), 'ContentRenderer: instrucțiunea C++ este clasificată ca opțiune de cod');
+
+        // j) Regresii consistență opțiuni & dezactivare ligaturi cod (Academie screenshot fix)
+        const ssOpts = ['f1(x)', 'f2(x)', 'f1(x)*f2(x)', 'x*f2(x)'];
+        assert(ssOpts.every(o => rendererMod.isCodeOption(o, 'grila')), 'ContentRenderer: toate expresiile f1(x), f2(x), f1(x)*f2(x), x*f2(x) sunt code-option');
+        assertEqual(JSON.stringify(rendererMod.resolveOptionsCodeModes(ssOpts, 'grila')), '[true,true,true,true]', 'ContentRenderer: resolveOptionsCodeModes păstrează toate opțiunile screenshot consistente');
+        assert(['c.data.ln', 'm.marca[19]', 'c.de.titlu[1]', 'x.re*x.re + x.im*x.im'].every(o => rendererMod.isCodeOption(o, 'grila')), 'ContentRenderer: accesele struct/tablou imbricate sunt clasificate ca opțiuni de cod');
+        assert(rendererMod.isCodeOption('char *s[10][21];', 'grila'), 'ContentRenderer: declarația cu pointer char *s[10][21]; este clasificată ca opțiune de cod');
+        assert(!['----315233153++++', '++0---', 'EBPU--UPB', 'bac20*07', 'AAA*BB', '{2, 5}'].some(o => rendererMod.isCodeOption(o, 'grila')), 'ContentRenderer: output-urile programelor și mulțimile simple NU sunt clasificate ca cod');
+        assert(!['Instrucțiunea `x=1;` este greșită', 'C/C++', 'Cel mai mare divizor comun;'].some(o => rendererMod.isCodeOption(o, 'grila')), 'ContentRenderer: proza românească / backticks / C/C++ NU sunt clasificate ca cod');
+        assertEqual(JSON.stringify(rendererMod.resolveOptionsCodeModes(['endl', 'space', 'next', 'enter'], 'grila')), '[true,true,true,true]', 'ContentRenderer: resolveOptionsCodeModes promovează frații identificatori scurți');
+
+        const styleCss = fs.readFileSync(path.resolve(__dirname, '../public/assets/css/style.css'), 'utf8');
+        const adminCss = fs.readFileSync(path.resolve(__dirname, '../public/assets/css/admin.css'), 'utf8');
+        assert(/\.detail-code\s*\{[^}]*font-variant-ligatures:\s*none/s.test(styleCss) && /\.option-code-inline\s*\{[^}]*font-variant-ligatures:\s*none/s.test(styleCss), 'style.css: dezactivează ligaturile pe .detail-code și .option-code-inline');
+        assert(/\.detail-code\s*\{[^}]*font-variant-ligatures:\s*none/s.test(adminCss) && /\.option-code-inline\s*\{[^}]*font-variant-ligatures:\s*none/s.test(adminCss), 'admin.css: dezactivează ligaturile pe .detail-code și .option-code-inline');
     }
 
     // ========================================================================
@@ -2404,6 +2419,152 @@ async function runAllTests() {
                 assertEqual(byKey.subprograme.status, 'critical', 'Phase 5: Subprograme 38% => critical');
                 assertEqual(byKey.grafuri.correct, 4, 'Phase 5: Grafuri & Arbori agregat correct=4');
                 assertEqual(byKey.grafuri.status, 'ready', 'Phase 5: Grafuri & Arbori 80% => ready');
+            }
+
+            // 13. Persistență și vizualizare întrebări marcate cu steguleț (flagged)
+            {
+                const flagQs = [
+                    { id: 201, category: 'Fundamente', subcategory: 'Operatori si expresii', difficulty: 'easy', exam_type: 'Diverse', text: 'Q201', options_json: ['A', 'B'], correct_index: 0, hint: 'H1' },
+                    { id: 202, category: 'Fundamente', subcategory: 'Pseudocod', difficulty: 'medium', exam_type: 'Diverse', text: 'Q202', options_json: ['A', 'B'], correct_index: 1, hint: 'H2' }
+                ];
+                let savedResultPayload = null;
+                global.fetch = async (url, opts) => {
+                    if (url.includes('/students')) {
+                        return { ok: true, status: 200, json: async () => ([{ id: 1, username: 'elev.p1', expires_at: '2035-01-01', password: '$scrypt$aaaaaaa$hash', phone_number: '0712345678' }]) };
+                    }
+                    if (url.includes('/assigned_tests?')) {
+                        if (opts && opts.method === 'PATCH') {
+                            return { ok: true, status: 200, json: async () => ([{ id: '11111111-1111-4111-8111-111111111111', status: 'completed' }]) };
+                        }
+                        return {
+                            ok: true, status: 200,
+                            json: async () => ([{
+                                id: '11111111-1111-4111-8111-111111111111',
+                                student_username: 'elev.p1',
+                                exam_type: 'Diverse',
+                                status: 'pending',
+                                questions_ids: [201, 202]
+                            }])
+                        };
+                    }
+                    if (url.includes('/questions?')) {
+                        return { ok: true, status: 200, json: async () => flagQs };
+                    }
+                    if (url.includes('/results') && opts && opts.method === 'POST') {
+                        savedResultPayload = JSON.parse(opts.body);
+                        return { ok: true, status: 201, json: async () => ([{ id: 901, ...savedResultPayload }]) };
+                    }
+                    return { ok: true, status: 200, json: async () => [] };
+                };
+
+                const rSaveFlag = await saveResMod.handler({
+                    httpMethod: 'POST',
+                    headers: { authorization: 'Bearer ' + studentTok, 'x-nf-client-connection-ip': srIpBase + '19' },
+                    body: JSON.stringify({
+                        student_username: 'elev.p1',
+                        test_type: 'tema',
+                        exam_type: 'Diverse',
+                        assigned_test_id: '11111111-1111-4111-8111-111111111111',
+                        time_taken_ms: 15000,
+                        blur_count: 0,
+                        question_ids: [201, 202],
+                        answers_json: [0, 1],
+                        flagged_question_ids: [201]
+                    })
+                });
+                assertEqual(rSaveFlag.statusCode, 201, 'Flagged save-result: returnează 201');
+                assert(savedResultPayload && savedResultPayload.details_json[0].flagged === true, 'Flagged save-result: setează flagged=true pe întrebarea marcată (201)');
+                assert(savedResultPayload && savedResultPayload.details_json[1].flagged === false, 'Flagged save-result: setează flagged=false pe întrebarea nemarcată (202)');
+                assertEqual(savedResultPayload && savedResultPayload.category_stats_json._meta.flagged_count, 1, 'Flagged save-result: salvează _meta.flagged_count=1 în category_stats_json');
+
+                // submit-lead flagged persistence
+                const leadPool = [
+                    { id: 1, text: 'L1', code: null, options_json: ['A', 'B'], correct_index: 0, difficulty: 'easy', category: 'Fundamente', subcategory: 'Operatori si expresii', image_url: null, hint: 'H' },
+                    { id: 2, text: 'L2', code: null, options_json: ['A', 'B'], correct_index: 0, difficulty: 'easy', category: 'Fundamente', subcategory: 'Pseudocod', image_url: null, hint: 'H' },
+                    { id: 3, text: 'L3', code: null, options_json: ['A', 'B'], correct_index: 1, difficulty: 'easy', category: 'Organizarea Datelor', subcategory: 'Vectori', image_url: null, hint: 'H' }
+                ];
+                let savedLeadPayload = null;
+                global.fetch = async (url, opts) => {
+                    if (url.includes('/questions')) {
+                        if (opts && opts.method === 'HEAD') {
+                            return { ok: true, status: 200, headers: { get: (k) => k.toLowerCase() === 'content-range' ? '0-2/3' : null } };
+                        }
+                        return { ok: true, status: 200, json: async () => leadPool };
+                    }
+                    if (url.includes('/results') && opts && opts.method === 'POST') {
+                        savedLeadPayload = JSON.parse(opts.body);
+                        return { ok: true, status: 201, json: async () => ([{ id: 902 }]) };
+                    }
+                    return { ok: true, status: 200, json: async () => [] };
+                };
+                const submitLeadFlagMod = require('../netlify/functions/submit-lead');
+                const rLeadFlag = await submitLeadFlagMod.handler({
+                    httpMethod: 'POST',
+                    headers: {},
+                    body: JSON.stringify({
+                        first_name: 'Ion', last_name: 'Flag', phone: '0722334455', gdpr_consent: true,
+                        question_ids: [1, 2, 3],
+                        answers_json: [0, 0, 1],
+                        flagged_question_ids: [1, 3]
+                    })
+                });
+                assertEqual(rLeadFlag.statusCode, 200, 'Flagged submit-lead: returnează 200');
+                const leadEval = JSON.parse(rLeadFlag.body).evaluatedDetails;
+                assertEqual(leadEval.filter(d => d.flagged).map(d => d.id).join(','), '1,3', 'Flagged submit-lead: include flagged=true pe 1 și 3 în evaluatedDetails');
+                assertEqual(savedLeadPayload.details_json.filter(d => d.flagged).map(d => d.id).join(','), '1,3', 'Flagged submit-lead: persistă flagged=true în details_json');
+
+                // fetch-results summary extracts flagged_count and strips _meta from category_stats
+                global.fetch = async () => ({
+                    ok: true, status: 200,
+                    json: async () => ([{
+                        id: 901, student_name: 'elev.flag', student_username: 'elev.flag',
+                        score: 100, total_points: 100, time_taken_ms: 15000, blur_count: 0,
+                        test_type: 'tema:Diverse', created_at: '2026-12-30T08:00:00Z',
+                        is_discussed: false,
+                        category_stats_json: { Fundamente: { seen: 2, correct: 2 }, _meta: { flagged_count: 2 } }
+                    }])
+                });
+                const rSumFlag = await fetchResultsMod.handler({
+                    httpMethod: 'GET',
+                    headers: { 'x-admin-token': effAdmin },
+                    queryStringParameters: { summary: 'true' }
+                });
+                const sumFlagRow = JSON.parse(rSumFlag.body)[0];
+                assertEqual(sumFlagRow.flagged_count, 2, 'Flagged fetch-results summary: extrage flagged_count=2 din _meta');
+                assert(sumFlagRow.category_stats._meta === undefined, 'Flagged fetch-results summary: elimină _meta din category_stats');
+
+                // Static contract checks across student quiz & admin UI
+                const adminHtmlStr = fs.readFileSync(path.resolve(__dirname, '../public/admin.html'), 'utf8');
+                const quizJsStr = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/quiz.js'), 'utf8');
+                const adminResultsStr = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin/results.js'), 'utf8');
+                const adminSituatieStr = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin/situatie.js'), 'utf8');
+                const adminLeadsStr = fs.readFileSync(path.resolve(__dirname, '../public/assets/js/admin/leads.js'), 'utf8');
+                assert(adminHtmlStr.includes('id="filter-btn-flagged"') && adminHtmlStr.includes('id="count-flagged"'), 'admin.html: include filtrul Marcate și contorul count-flagged');
+                assert((quizJsStr.match(/flagged_question_ids/g) || []).length >= 2, 'quiz.js: trimite flagged_question_ids atât la submit-lead cât și la save-result');
+                assert(adminResultsStr.includes('badge-flagged') && adminResultsStr.includes("filter === 'flagged'"), 'admin/results.js: afișează badge-flagged și filtrează întrebările marcate');
+                assert(adminSituatieStr.includes('btn-flagged-pill') && adminSituatieStr.includes("viewResultDetails("), 'admin/situatie.js: afișează buton rapid pentru întrebările marcate');
+                assert(adminLeadsStr.includes('btn-flagged-pill') && adminLeadsStr.includes("openLeadDetails(${lead.id}, 'flagged')"), 'admin/leads.js: afișează buton rapid pentru întrebările marcate la lead-uri');
+
+                // 14. Pre-deploy regresii: submit-lead category_stats_json, manage-questions numeric ID, SW cache parity
+                assertEqual(savedLeadPayload.category_stats_json.Fundamente.seen, 2, 'Pre-deploy submit-lead: calculează category_stats_json.Fundamente.seen=2');
+                assertEqual(savedLeadPayload.category_stats_json.Fundamente.correct, 2, 'Pre-deploy submit-lead: calculează category_stats_json.Fundamente.correct=2');
+                assertEqual(savedLeadPayload.category_stats_json._meta.flagged_count, 2, 'Pre-deploy submit-lead: include _meta.flagged_count=2');
+
+                const manageQMod = require('../netlify/functions/manage-questions');
+                const rBadDel = await manageQMod.handler({
+                    httpMethod: 'DELETE',
+                    headers: { 'x-admin-token': effAdmin },
+                    queryStringParameters: { id: 'abc' }
+                });
+                assertEqual(rBadDel.statusCode, 400, 'Pre-deploy manage-questions: respinge DELETE cu id non-numeric (400)');
+
+                const swStr = fs.readFileSync(path.resolve(__dirname, '../public/service-worker.js'), 'utf8');
+                const idxStr = fs.readFileSync(path.resolve(__dirname, '../public/index.html'), 'utf8');
+                for (const asset of ['assets/css/style.css', 'assets/js/content-renderer.js', 'assets/js/app.js']) {
+                    const idxMatch = idxStr.match(new RegExp(`${asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\?v=[^"']+)`));
+                    const swMatch = swStr.match(new RegExp(`/${asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\?v=[^"']+)`));
+                    assert(idxMatch && swMatch && idxMatch[1] === swMatch[1], `Pre-deploy SW parity: ${asset} are aceeași versiune ?v= în index.html și service-worker.js`);
+                }
             }
         } finally {
             global.fetch = origFetch;

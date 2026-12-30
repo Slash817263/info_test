@@ -73,12 +73,12 @@ exports.handler = async function(event, context) {
                     };
                 }
             } else {
-                // Unauthenticated caller: strictly allow ONLY public initial diagnostic test (random 30 or <=30 explicit type=initial F5 restore)
+                // Unauthenticated caller: strictly allow ONLY public initial diagnostic test (random 20 or <=20 explicit type=initial F5 restore)
                 if (username) {
                     return utils.createErrorResponse(401, 'Unauthorized: Token expirat sau invalid', headers);
                 }
                 if (idsParam) {
-                    if (explicitType !== 'initial' || !requestedIds || requestedIds.length > 30) {
+                    if (explicitType !== 'initial' || !requestedIds || requestedIds.length > 20) {
                         return utils.createErrorResponse(401, 'Unauthorized: Autentificare necesară.', headers);
                     }
                 } else if (testType !== 'initial' || examType !== 'Initial') {
@@ -658,9 +658,9 @@ exports.handler = async function(event, context) {
                 selectedQuestions = chosenQuestions.slice(0, targetLength);
             }
         } else {
-            // initial test -> max 30 questions randomly selected
+            // initial test -> max 20 questions randomly selected
             let pool = shuffle([...mappedQuestions]);
-            if (pool.length > 30) pool = pool.slice(0, 30);
+            if (pool.length > 20) pool = pool.slice(0, 20);
             selectedQuestions = pool;
         }
 

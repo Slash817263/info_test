@@ -53,8 +53,15 @@ exports.handler = async function(event, context) {
             blur_count,
             answers_json,
             question_ids,
+            flagged_question_ids,
             assigned_test_id
         } = body;
+
+        const flaggedIdSet = new Set(
+            (Array.isArray(flagged_question_ids) ? flagged_question_ids : [])
+                .map(id => Number(id))
+                .filter(n => Number.isInteger(n) && n > 0)
+        );
 
         if (!student_username || time_taken_ms === undefined || !answers_json || !question_ids) {
             return {
@@ -159,13 +166,28 @@ exports.handler = async function(event, context) {
                 try { assignedIds = JSON.parse(assignedIds); } catch (e) { assignedIds = []; }
             }
             const assignedSet = new Set((Array.isArray(assignedIds) ? assignedIds : []).map(Number));
-            const sameSet = assignedSet.size === question_ids.length && question_ids.every(id => assignedSet.has(Number(id)));
-            if (!sameSet) {
+            const submittedSet = new Set(question_ids.map(Number));
+            const allInAssigned = question_ids.every(id => assignedSet.has(Number(id)));
+            if (!allInAssigned) {
                 return {
                     statusCode: 409,
                     headers,
                     body: JSON.stringify({ error: 'Tema a fost modificată de profesor între timp. Reîncarcă pagina și reia tema.' })
                 };
+            }
+            if (assignedSet.size !== submittedSet.size) {
+                const missingAssignedIds = Array.from(assignedSet).filter(id => !submittedSet.has(id));
+                const liveCheckRes = await fetch(`${supabaseUrl}/rest/v1/questions?id=in.(${missingAssignedIds.join(',')})&select=id`, {
+                    headers: { 'apikey': supabaseKey, 'Authorization': `Bearer ${supabaseKey}` }
+                });
+                const liveMissing = liveCheckRes.ok ? await liveCheckRes.json() : missingAssignedIds;
+                if (Array.isArray(liveMissing) && liveMissing.length > 0) {
+                    return {
+                        statusCode: 409,
+                        headers,
+                        body: JSON.stringify({ error: 'Tema a fost modificată de profesor între timp. Reîncarcă pagina și reia tema.' })
+                    };
+                }
             }
         }
 
@@ -234,7 +256,7 @@ exports.handler = async function(event, context) {
             const examTag = finalTestType === 'initial' ? 'Initial' : (finalTestType.split(':')[1] || '');
             let expectedLength;
             if (finalTestType === 'initial') {
-                let initialPool = 30;
+                let initialPool = 20;
                 try {
                     const countRes = await fetch(`${supabaseUrl}/rest/v1/questions?select=id&exam_type=ilike.*Initial*`, {
                         method: 'HEAD',
@@ -246,7 +268,7 @@ exports.handler = async function(event, context) {
                 } catch (e) {
                     console.warn('[save-result] Initial pool count fallback:', e);
                 }
-                expectedLength = Math.min(30, initialPool);
+                expectedLength = Math.min(20, initialPool);
             } else if (finalTestType === 'intermediar:Academie') {
                 expectedLength = 9;
             } else {
@@ -287,6 +309,7 @@ exports.handler = async function(event, context) {
             }
         }
         const isIntermediate = finalTestType.startsWith('intermediar');
+        let flaggedCount = 0;
 
         for (let i = 0; i < question_ids.length; i++) {
             const qId = question_ids[i];
@@ -320,6 +343,9 @@ exports.handler = async function(event, context) {
                 categoryStatsJson[catKey].correct += 1;
             }
 
+            const isFlagged = flaggedIdSet.has(Number(q.id));
+            if (isFlagged) flaggedCount += 1;
+
             serverDetails.push({
                 number: i + 1,
                 id: q.id,
@@ -335,8 +361,13 @@ exports.handler = async function(event, context) {
                 correctAnswer: q.correct_index,
                 options: opts,
                 hint: (isIntermediate || isAssigned) ? (q.hint || q.explanation || null) : null,
-                assigned_test_id: isAssigned ? assigned_test_id : null
+                assigned_test_id: isAssigned ? assigned_test_id : null,
+                flagged: isFlagged
             });
+        }
+
+        if (flaggedCount > 0) {
+            categoryStatsJson._meta = { flagged_count: flaggedCount };
         }
 
         serverScore = Math.min(Math.round(serverScore), 100);

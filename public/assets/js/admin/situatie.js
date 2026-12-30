@@ -505,6 +505,12 @@ async function openSituatieDetail(username) {
             const aftBadgeHtml = aftGrade !== null
                 ? `<div style="font-size:11.5px; color:#34d399; font-weight:700; margin-top:2px;">Nota AFT: ${aftGrade},00</div>`
                 : '';
+            const flaggedCount = Number.isFinite(Number(r.flagged_count))
+                ? Number(r.flagged_count)
+                : (Array.isArray(r.details_json) ? r.details_json.filter(d => d && (d.flagged === true || d.isFlagged === true)).length : 0);
+            const flaggedPillHtml = flaggedCount > 0
+                ? `<button class="btn btn-secondary btn-flagged-pill" onclick="viewResultDetails(${r.id}, 'flagged')" title="Vezi doar întrebările marcate cu steguleț de elev">🚩 ${flaggedCount}</button>`
+                : '';
 
             tr.innerHTML = `
                         <td style="text-align: center; vertical-align: middle;">${typeBadge}</td>
@@ -517,6 +523,7 @@ async function openSituatieDetail(username) {
                                 <button class="btn btn-secondary btn-discussed ${isDiscussed ? 'is-discussed' : 'not-discussed'}" onclick="toggleResultDiscussed(${r.id}, '${escapeHtml(r.student_username || username)}')" title="${isDiscussed ? 'Test marcat ca discutat. Click pentru a comuta.' : 'Click pentru a marca testul ca discutat'}" style="padding: 6px 12px; font-size: 13px; ${isDiscussed ? 'color: var(--accent-green); border-color: rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.1);' : 'color: var(--text-secondary);'}">
                                     ${isDiscussed ? '✓ Discutat' : '💬 Discutat'}
                                 </button>
+                                ${flaggedPillHtml}
                                 <button class="btn btn-secondary" style="padding: 6px 12px; font-size: 13px;" onclick="viewResultDetails(${r.id})">📊 Detalii</button>
                                 <button class="btn btn-danger" style="padding: 6px 12px; font-size: 13px;" onclick="deleteResultHistory(${r.id}, '${escapeHtml(r.student_username || username)}')">🗑️ Șterge</button>
                             </div>
@@ -841,9 +848,13 @@ async function openStudentPracticeDetails(username, category = 'all') {
         const countAllEl = document.getElementById('count-all');
         const countWrongEl = document.getElementById('count-wrong');
         const countCorrectEl = document.getElementById('count-correct');
+        const countFlaggedEl = document.getElementById('count-flagged');
+        const filterBtnFlagged = document.getElementById('filter-btn-flagged');
         if (countAllEl) countAllEl.textContent = totalQs;
         if (countWrongEl) countWrongEl.textContent = wrongQs;
         if (countCorrectEl) countCorrectEl.textContent = correctQs;
+        if (countFlaggedEl) countFlaggedEl.textContent = 0;
+        if (filterBtnFlagged) filterBtnFlagged.style.display = 'none';
 
         metaEl.textContent = `Total: ${totalQs} întrebări întâlnite (${correctQs} corecte, ${wrongQs} greșite) • ${category === 'all' ? 'Toate Categoriile' : category}`;
 
@@ -1156,10 +1167,11 @@ function renderManualSelectionList(isLoadMore = false) {
                 opts = typeof q.options_json === 'string' ? JSON.parse(q.options_json) : q.options_json;
             }
             if (opts && Array.isArray(opts)) {
+                const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
                 optsHtml = opts.map((opt, i) => {
                     const isCorrect = i === q.correct_index;
-                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
-                    const isCodeOpt = R ? R.isCodeOption(opt, q.type) : false;
+                    const isCodeOpt = optCodeModes.length > i ? optCodeModes[i] : (R ? R.isCodeOption(opt, q.type) : false);
+                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory, isCodeOpt) : escapeHtml(opt);
                     return `<div class="detail-opt ${isCorrect ? 'opt-correct' : ''} ${isCodeOpt ? 'code-option' : ''}" style="margin-bottom:4px;"><span><strong>${String.fromCharCode(65 + i)}.</strong> ${optInner}</span>${isCorrect ? '<span class="detail-opt-tag tag-correct">Corect</span>' : ''}</div>`;
                 }).join('');
                 optsHtml = `<div style="margin-top:8px;">${optsHtml}</div>`;
@@ -2211,6 +2223,7 @@ function renderPreviewTest(testQs, test = null) {
         if (test && !isPreviewingDraft) {
             if (isAnswered) {
                 // Întrebări la care elevul a răspuns deja (similar ca în interfața rezultat test)
+                const answeredOptCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
                 optsHtml = opts.map((optText, optIdx) => {
                     const isStudentChoice = studentAns === optIdx;
                     const isCorrectChoice = q.correct_index === optIdx;
@@ -2227,8 +2240,8 @@ function renderPreviewTest(testQs, test = null) {
                     }
 
                     const optLetter = String.fromCharCode(65 + optIdx);
-                    const isCodeOpt = R ? R.isCodeOption(optText, q.type) : false;
-                    const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory) : escapeHtml(optText);
+                    const isCodeOpt = answeredOptCodeModes.length > optIdx ? answeredOptCodeModes[optIdx] : (R ? R.isCodeOption(optText, q.type) : false);
+                    const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory, isCodeOpt) : escapeHtml(optText);
                     return `
                         <div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}">
                             <span><strong>${optLetter}.</strong> ${optInner}</span>
@@ -2238,6 +2251,7 @@ function renderPreviewTest(testQs, test = null) {
                 }).join('');
             } else {
                 // Întrebări la care elevul NU a răspuns încă: profesorul vede toate variantele, cu răspunsul corect evidențiat
+                const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
                 optsHtml = opts.map((optText, optIdx) => {
                     const isCorrectChoice = q.correct_index === optIdx;
                     let optClass = '';
@@ -2249,8 +2263,8 @@ function renderPreviewTest(testQs, test = null) {
                     }
 
                     const optLetter = String.fromCharCode(65 + optIdx);
-                    const isCodeOpt = R ? R.isCodeOption(optText, q.type) : false;
-                    const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory) : escapeHtml(optText);
+                    const isCodeOpt = optCodeModes.length > optIdx ? optCodeModes[optIdx] : (R ? R.isCodeOption(optText, q.type) : false);
+                    const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory, isCodeOpt) : escapeHtml(optText);
                     return `
                         <div class="detail-opt ${optClass} ${isCodeOpt ? 'code-option' : ''}">
                             <span><strong>${optLetter}.</strong> ${optInner}</span>
@@ -2266,10 +2280,11 @@ function renderPreviewTest(testQs, test = null) {
             }
         } else {
             // Mod Draft (înainte de trimitere test către elev)
+            const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
             optsHtml = opts.map((optText, optIdx) => {
                 const isCorrectOpt = optIdx === q.correct_index;
-                const isCodeOpt = R ? R.isCodeOption(optText, q.type) : false;
-                const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory) : escapeHtml(optText);
+                const isCodeOpt = optCodeModes.length > optIdx ? optCodeModes[optIdx] : (R ? R.isCodeOption(optText, q.type) : false);
+                const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory, isCodeOpt) : escapeHtml(optText);
                 return `
                     <div class="detail-opt ${isCorrectOpt ? 'opt-correct' : ''} ${isCodeOpt ? 'code-option' : ''}">
                         <span><strong>${String.fromCharCode(65 + optIdx)}.</strong> ${optInner}</span>
@@ -2492,10 +2507,11 @@ function renderManualReplaceList(isLoadMore = false) {
                 opts = typeof q.options_json === 'string' ? JSON.parse(q.options_json) : q.options_json;
             }
             if (opts && Array.isArray(opts)) {
+                const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
                 optsHtml = opts.map((opt, i) => {
                     const isCorrect = i === q.correct_index;
-                    const isCodeOpt = R ? R.isCodeOption(opt, q.type) : false;
-                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
+                    const isCodeOpt = optCodeModes.length > i ? optCodeModes[i] : (R ? R.isCodeOption(opt, q.type) : false);
+                    const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory, isCodeOpt) : escapeHtml(opt);
                     return `<div class="detail-opt ${isCorrect ? 'opt-correct' : ''} ${isCodeOpt ? 'code-option' : ''}" style="margin-bottom:4px;"><span><strong>${String.fromCharCode(65 + i)}.</strong> ${optInner}</span>${isCorrect ? '<span class="detail-opt-tag tag-correct">Corect</span>' : ''}</div>`;
                 }).join('');
                 optsHtml = `<div style="margin-top:8px;">${optsHtml}</div>`;

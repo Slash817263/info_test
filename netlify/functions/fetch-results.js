@@ -61,9 +61,20 @@ exports.handler = async function(event, context) {
             if (!data || data.length === 0) {
                 return utils.createErrorResponse(404, 'Rezultatul nu a fost găsit.', headers);
             }
+            const rawSingle = data[0];
+            let singleDetails = rawSingle.details_json;
+            if (typeof singleDetails === 'string') {
+                try { singleDetails = JSON.parse(singleDetails); } catch (e) { singleDetails = []; }
+            }
+            const singleFlaggedCount = Array.isArray(singleDetails)
+                ? singleDetails.filter(d => d && (d.flagged === true || d.isFlagged === true)).length
+                : ((rawSingle.category_stats_json && rawSingle.category_stats_json._meta && Number.isFinite(Number(rawSingle.category_stats_json._meta.flagged_count)))
+                    ? Number(rawSingle.category_stats_json._meta.flagged_count)
+                    : 0);
             const singleRes = {
-                ...data[0],
-                is_discussed: data[0].is_discussed === true || data[0].student_email === 'discussed' || data[0].student_email === 'discutat'
+                ...rawSingle,
+                flagged_count: singleFlaggedCount,
+                is_discussed: rawSingle.is_discussed === true || rawSingle.student_email === 'discussed' || rawSingle.student_email === 'discutat'
             };
             return {
                 statusCode: 200,
@@ -127,8 +138,13 @@ exports.handler = async function(event, context) {
         if (isSummary) {
             filteredData = filteredData.map(r => {
                 let catStats = null;
+                let flaggedCount = 0;
                 if (r.category_stats_json && typeof r.category_stats_json === 'object' && !Array.isArray(r.category_stats_json)) {
-                    catStats = r.category_stats_json;
+                    const { _meta, ...pureCatStats } = r.category_stats_json;
+                    catStats = pureCatStats;
+                    if (_meta && Number.isFinite(Number(_meta.flagged_count))) {
+                        flaggedCount = Number(_meta.flagged_count);
+                    }
                 } else {
                     catStats = {};
                     let details = r.details_json;
@@ -137,6 +153,9 @@ exports.handler = async function(event, context) {
                     }
                     if (Array.isArray(details)) {
                         details.forEach(d => {
+                            if (d && (d.flagged === true || d.isFlagged === true)) {
+                                flaggedCount++;
+                            }
                             if (d && d.category) {
                                 if (!catStats[d.category]) catStats[d.category] = { seen: 0, correct: 0 };
                                 catStats[d.category].seen++;
@@ -150,15 +169,28 @@ exports.handler = async function(event, context) {
                 const { details_json, category_stats_json, ...rest } = r;
                 return {
                     ...rest,
+                    flagged_count: flaggedCount,
                     is_discussed: r.is_discussed === true || r.student_email === 'discussed' || r.student_email === 'discutat',
                     category_stats: catStats
                 };
             });
         } else {
-            filteredData = filteredData.map(r => ({
-                ...r,
-                is_discussed: r.is_discussed === true || r.student_email === 'discussed' || r.student_email === 'discutat'
-            }));
+            filteredData = filteredData.map(r => {
+                let details = r.details_json;
+                if (typeof details === 'string') {
+                    try { details = JSON.parse(details); } catch (e) { details = []; }
+                }
+                const flaggedCount = Array.isArray(details)
+                    ? details.filter(d => d && (d.flagged === true || d.isFlagged === true)).length
+                    : ((r.category_stats_json && r.category_stats_json._meta && Number.isFinite(Number(r.category_stats_json._meta.flagged_count)))
+                        ? Number(r.category_stats_json._meta.flagged_count)
+                        : 0);
+                return {
+                    ...r,
+                    flagged_count: flaggedCount,
+                    is_discussed: r.is_discussed === true || r.student_email === 'discussed' || r.student_email === 'discutat'
+                };
+            });
         }
 
         return {

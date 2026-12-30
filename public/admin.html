@@ -29,7 +29,7 @@
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-c.min.js"></script>
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-cpp.min.js"></script>
-    <link rel="stylesheet" href="assets/css/admin.css?v=20261211_01">
+    <link rel="stylesheet" href="assets/css/admin.css?v=20261230_01">
     <!-- KaTeX for beautiful math rendering (local vendor, deferred to unblock First Paint) -->
     <link rel="stylesheet" href="assets/vendor/katex/katex.min.css?v=1">
     <script defer src="assets/vendor/katex/katex.min.js?v=1"></script>
@@ -738,6 +738,7 @@
                 <button id="filter-btn-all" class="btn btn-secondary details-filter-btn active" onclick="setDetailsFilter('all', this)">Toate (<span id="count-all">0</span>)</button>
                 <button id="filter-btn-wrong" class="btn btn-secondary details-filter-btn" style="border-color: rgba(248, 113, 113, 0.4);" onclick="setDetailsFilter('wrong', this)">❌ Greșite (<span id="count-wrong">0</span>)</button>
                 <button id="filter-btn-correct" class="btn btn-secondary details-filter-btn" style="border-color: rgba(52, 211, 153, 0.4);" onclick="setDetailsFilter('correct', this)">✔️ Corecte (<span id="count-correct">0</span>)</button>
+                <button id="filter-btn-flagged" class="btn btn-secondary details-filter-btn" style="border-color: rgba(251, 191, 36, 0.45); color: #fbbf24;" onclick="setDetailsFilter('flagged', this)">🚩 Marcate (<span id="count-flagged">0</span>)</button>
             </div>
 
             <div id="details-list" style="overflow-y: auto; padding-right: 8px; flex: 1;">
@@ -1379,15 +1380,15 @@
         <img id="admin-lightbox-img" src="" alt="Zoom Imagine" onclick="event.stopPropagation()" style="max-width: 90vw; max-height: 85vh; border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.9), 0 0 35px rgba(124, 106, 255, 0.4); border: 1px solid rgba(255, 255, 255, 0.2); object-fit: contain; cursor: default;">
     </div>
 
-    <script src="assets/js/content-renderer.js?v=2"></script>
-    <script src="assets/js/admin.js?v=20261219_01"></script>
-    <script src="assets/js/admin/results.js?v=20261219_01"></script>
-    <script src="assets/js/admin/questions.js?v=20261219_01"></script>
-    <script src="assets/js/admin/waiting.js?v=20261219_01"></script>
-    <script src="assets/js/admin/students.js?v=20261219_01"></script>
-    <script src="assets/js/admin/situatie.js?v=20261219_01"></script>
-    <script src="assets/js/admin/leads.js?v=20261219_01"></script>
-    <script src="assets/js/admin/presets.js?v=20261219_01"></script>
-    <script src="assets/js/admin/init.js?v=20261219_01"></script>
+    <script src="assets/js/content-renderer.js?v=3"></script>
+    <script src="assets/js/admin.js?v=20261230_01"></script>
+    <script src="assets/js/admin/results.js?v=20261230_01"></script>
+    <script src="assets/js/admin/questions.js?v=20261230_01"></script>
+    <script src="assets/js/admin/waiting.js?v=20261230_01"></script>
+    <script src="assets/js/admin/students.js?v=20261230_01"></script>
+    <script src="assets/js/admin/situatie.js?v=20261230_01"></script>
+    <script src="assets/js/admin/leads.js?v=20261230_01"></script>
+    <script src="assets/js/admin/presets.js?v=20261230_01"></script>
+    <script src="assets/js/admin/init.js?v=20261230_01"></script>
 </body>
 </html>

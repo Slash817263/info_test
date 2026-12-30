@@ -141,15 +141,18 @@ exports.handler = async function (event, context) {
         // Build Question Details for Attachment (escaped safely so C++ #include <iostream> & XSS never break HTML)
         const questionsBreakdownHtml = (details || []).map((d, i) => {
             const isCor = !!d.isCorrect;
+            const isFlagged = d.flagged === true || d.isFlagged === true;
             const statusIcon = isCor ? '✔️ Corect' : '❌ Greșit';
             const statusColor = isCor ? '#34d399' : '#f87171';
+            const borderColor = isFlagged ? 'rgba(251,191,36,0.5)' : (isCor ? 'rgba(52,211,153,0.3)' : 'rgba(248,113,113,0.3)');
+            const flagBadge = isFlagged ? `<span style="background:rgba(251,191,36,0.16); color:#fbbf24; border:1px solid rgba(251,191,36,0.42); padding:2px 8px; border-radius:10px; font-size:11px; margin-left:8px;">🚩 Marcată</span>` : '';
             const studentChoice = (d.studentAnswer !== null && d.studentAnswer !== undefined && d.options) ? (d.options[d.studentAnswer] || 'Fără răspuns') : 'Fără răspuns';
             const correctChoice = (d.options && d.options[d.correctAnswer]) ? d.options[d.correctAnswer] : 'Opțiune corectă';
 
             return `
-                <div style="background-color: #16163a; border: 1px solid ${isCor ? 'rgba(52,211,153,0.3)' : 'rgba(248,113,113,0.3)'}; border-radius: 8px; padding: 14px; margin-bottom: 12px; text-align: left;">
+                <div style="background-color: #16163a; border: 1px solid ${borderColor}; border-radius: 8px; padding: 14px; margin-bottom: 12px; text-align: left;">
                     <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
-                        <strong style="color:#ffffff; font-size:14px;">#${i + 1} (${utils.escapeHtml(d.category || 'General')})</strong>
+                        <strong style="color:#ffffff; font-size:14px;">#${i + 1} (${utils.escapeHtml(d.category || 'General')})${flagBadge}</strong>
                         <span style="color:${statusColor}; font-weight:bold; font-size:12px;">${statusIcon}</span>
                     </div>
                     <div style="color:#e2e8f0; font-size:13px; margin-bottom: 8px; line-height: 1.5; white-space:pre-wrap;">${utils.escapeHtml(d.text || '')}</div>

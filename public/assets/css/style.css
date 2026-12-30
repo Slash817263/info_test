@@ -2541,6 +2541,22 @@ annotation[encoding="application/x-tex"] {
     overflow-x: auto;
     max-width: 100%;
 }
+.detail-opt.code-option > span:first-child {
+    font-family: var(--font-code, 'JetBrains Mono', monospace);
+    font-size: 13px;
+    color: #c8c8e8;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+}
+.detail-opt.code-option.opt-correct > span:first-child,
+.detail-opt.code-option.opt-wrong > span:first-child {
+    font-weight: 500;
+}
+.detail-opt.code-option > span:first-child > strong:first-child {
+    font-family: var(--font-sans, 'Inter', sans-serif);
+    font-weight: 700;
+    color: var(--text-primary);
+}
 .detail-opt.opt-correct {
     background: rgba(52, 211, 153, 0.15);
     border-color: rgba(52, 211, 153, 0.4);
@@ -2575,6 +2591,8 @@ annotation[encoding="application/x-tex"] {
     white-space: pre-wrap;
     margin: 10px 0;
     overflow-x: auto;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 
 /* ========== UNIFIED CODE, INLINE CODE & KATEX OVERFLOW STYLES ========== */
@@ -2588,6 +2606,8 @@ annotation[encoding="application/x-tex"] {
     border-radius: 5px;
     font-weight: 500;
     word-break: break-word;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 .option-code-pre {
     margin: 0;
@@ -2600,6 +2620,8 @@ annotation[encoding="application/x-tex"] {
     word-break: break-word;
     overflow-x: auto;
     max-width: 100%;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 .option-code-pre code,
 .option-code-inline {
@@ -2608,6 +2630,8 @@ annotation[encoding="application/x-tex"] {
     font-family: inherit;
     font-size: inherit;
     text-shadow: none !important;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 .detail-code pre[class*="language-"],
 .detail-code code[class*="language-"] {
@@ -2620,6 +2644,8 @@ annotation[encoding="application/x-tex"] {
     line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-word;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 .katex-display {
     margin: 10px 0 !important;

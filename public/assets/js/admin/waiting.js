@@ -91,11 +91,12 @@ function renderWaitingQuestions(keepLimit = false) {
         }
         if (!Array.isArray(opts)) opts = [];
 
+        const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(opts, q.type) : [];
         const optsHtml = opts.map((optText, optIdx) => {
             const isCorrect = q.correct_index === optIdx;
             const optLetter = String.fromCharCode(65 + optIdx);
-            const isCodeOpt = R ? R.isCodeOption(optText, q.type) : (q.type === 'code' || (optText && (optText.includes('\n') || optText.includes(';'))));
-            const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory) : escapeHtml(optText);
+            const isCodeOpt = optCodeModes.length > optIdx ? optCodeModes[optIdx] : (R ? R.isCodeOption(optText, q.type) : (q.type === 'code' || (optText && (optText.includes('\n') || optText.includes(';')))));
+            const optInner = R ? R.renderOptionHtml(optText, q.type, q.subcategory, isCodeOpt) : escapeHtml(optText);
             return `
                         <div class="detail-opt ${isCorrect ? 'opt-correct' : ''} ${isCodeOpt ? 'code-option' : ''}" style="margin-top:6px;">
                             <span><strong>${optLetter}.</strong> ${optInner}</span>

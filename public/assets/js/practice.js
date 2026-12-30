@@ -263,10 +263,12 @@ export function renderPracticeQuestion() {
     // Options
     const optionsContainer = document.getElementById('practice-options-container');
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    optionsContainer.innerHTML = (q.options || []).map((opt, idx) => {
-        const isCodeOpt = R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';'))));
+    const optList = q.options || [];
+    const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(optList, q.type) : [];
+    optionsContainer.innerHTML = optList.map((opt, idx) => {
+        const isCodeOpt = optCodeModes.length > idx ? optCodeModes[idx] : (R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';')))));
         const isCodeOption = isCodeOpt ? ' code-option' : '';
-        const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
+        const optInner = R ? R.renderOptionHtml(opt, q.type, q.subcategory, isCodeOpt) : escapeHtml(opt);
         return `
         <div class="option-card practice-option" data-index="${idx}" onclick="selectPracticeOption(${idx})" role="button" tabindex="0" aria-label="Opțiunea ${letters[idx]}">
             <div class="option-letter">${letters[idx]}</div>

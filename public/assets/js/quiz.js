@@ -128,14 +128,15 @@ export function renderQuestion() {
 
     // Options (supports 4 to 6 options: A, B, C, D, E, F)
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const optCodeModes = (R && R.resolveOptionsCodeModes) ? R.resolveOptionsCodeModes(q.options || [], q.type) : [];
     let optionsHtml = '';
     q.displayOrder.forEach((originalIndex, displayIndex) => {
         const opt = q.options[originalIndex];
         if (opt === undefined) return;
         const selectedClass = state.answers[idx] === originalIndex ? 'selected' : '';
-        const isCodeOpt = R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';'))));
+        const isCodeOpt = optCodeModes.length > originalIndex ? optCodeModes[originalIndex] : (R ? R.isCodeOption(opt, q.type) : (q.type === 'code' || (opt && (opt.includes('\n') || opt.includes(';')))));
         const isCodeOption = isCodeOpt ? ' code-option' : '';
-        const optInnerHtml = R ? R.renderOptionHtml(opt, q.type, q.subcategory) : escapeHtml(opt);
+        const optInnerHtml = R ? R.renderOptionHtml(opt, q.type, q.subcategory, isCodeOpt) : escapeHtml(opt);
         const letter = letters[displayIndex] || String.fromCharCode(65 + displayIndex);
         optionsHtml += `
                 <div class="option-card ${selectedClass}" data-index="${originalIndex}" role="button" tabindex="0" aria-label="Opțiunea ${letter}">
@@ -835,6 +836,11 @@ export async function submitResult(timeTakenMs) {
             
             const questionIds = questions.map(q => q.id);
             const safeAnswers = questions.map((_, i) => (state.answers && state.answers[i] !== undefined && state.answers[i] !== null) ? state.answers[i] : null);
+            const flaggedQuestionIds = Array.from(new Set(
+                (Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : [])
+                    .map(i => questions[i] && questions[i].id)
+                    .filter(id => id !== undefined && id !== null)
+            ));
 
             const firstName = state.leadFirstName || localStorage.getItem('quiz_lead_first_name') || '';
             const lastName = state.leadLastName || localStorage.getItem('quiz_lead_last_name') || '';
@@ -851,7 +857,8 @@ export async function submitResult(timeTakenMs) {
                     time_taken_ms: timeTakenMs || 0,
                     blur_count: state.blurCount || 0,
                     answers_json: safeAnswers,
-                    question_ids: questionIds
+                    question_ids: questionIds,
+                    flagged_question_ids: flaggedQuestionIds
                 })
             });
 
@@ -933,6 +940,11 @@ export async function submitResult(timeTakenMs) {
     const questionIds = questions.map(q => q.id);
     // Ensure every single question is accounted for, using null for unanswered
     const safeAnswers = questions.map((_, i) => (state.answers && state.answers[i] !== undefined && state.answers[i] !== null) ? state.answers[i] : null);
+    const flaggedQuestionIds = Array.from(new Set(
+        (Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : [])
+            .map(i => questions[i] && questions[i].id)
+            .filter(id => id !== undefined && id !== null)
+    ));
 
     const payload = {
         student_username: state.studentUsername,
@@ -943,6 +955,7 @@ export async function submitResult(timeTakenMs) {
         blur_count: state.assignedTestId ? 0 : state.blurCount,
         answers_json: safeAnswers,
         question_ids: questionIds,
+        flagged_question_ids: flaggedQuestionIds,
         assigned_test_id: state.assignedTestId,
         test_title: state.assignedTestTitle || undefined
     };
@@ -1345,6 +1358,19 @@ window.startAssignedTest = async function (assignedTestId, examType, questionsId
 
         setQuestions(fetchedQs);
         setTimerDurationMs(60 * 60 * 1000);
+        const sameSavedAssigned = hasProgress && localStorage.getItem('quiz_assigned_test_id') === String(assignedTestId);
+        if (sameSavedAssigned) {
+            try {
+                const savedFlags = JSON.parse(localStorage.getItem('quiz_flagged_questions') || '[]');
+                state.flaggedQuestions = Array.isArray(savedFlags)
+                    ? savedFlags.filter(i => Number.isInteger(i) && i >= 0 && i < questions.length)
+                    : [];
+            } catch (e) {
+                state.flaggedQuestions = [];
+            }
+        } else {
+            state.flaggedQuestions = [];
+        }
         localStorage.setItem('quiz_questions_ids', JSON.stringify(questions.map(q => q.id)));
         localStorage.setItem('quiz_assigned_test_id', assignedTestId);
 
@@ -2037,6 +2063,8 @@ export function startQuiz(isResume = false) {
         if (state.currentQuestion >= questions.length) {
             state.currentQuestion = 0;
         }
+        state.flaggedQuestions = (Array.isArray(state.flaggedQuestions) ? state.flaggedQuestions : [])
+            .filter(i => Number.isInteger(i) && i >= 0 && i < questions.length);
         const savedStart = localStorage.getItem('quiz_start_time');
         state.startTime = state.startTime || (savedStart ? parseInt(savedStart) : Date.now());
         state.endTime = null;
